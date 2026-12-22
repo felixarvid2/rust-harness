@@ -332,7 +332,8 @@ pub async fn ask(r: &Request<'_>, on: &mut On<'_>) -> Result<Reply, String> {
                 };
                 match listen(r, reply, &mut heard).await {
                     Ok(reply) => return Ok(reply),
-                    Err(e) if said || is_too_long(&e) => return Err(e),
+                    // Half an answer is of no use: it is asked for again, but not for ever.
+                    Err(e) if is_too_long(&e) || (said && tries >= 3) => return Err(e),
                     Err(e) => (e, None),
                 }
             }
@@ -350,21 +351,32 @@ pub async fn ask(r: &Request<'_>, on: &mut On<'_>) -> Result<Reply, String> {
                     continue;
                 }
                 let again = matches!(status, 408 | 409 | 425 | 429 | 500..=599) && !is_too_long(&why);
-                // An empty account is also a 429 with some, and does not fill by waiting.
-                let broke = ["insufficient_quota", "billing", "balance", "credit"].iter().any(|w| why.contains(w));
-                if !again || broke || wait.is_some_and(|w| w > 60.0) {
+                if !again || (is_broke(&why) && !is_crowded(&why)) || wait.is_some_and(|w| w > 60.0) {
                     return Err(why);
                 }
                 (why, wait)
             }
         };
-        if tries >= TRIES {
+        // Where there is a queue it pays to stand in it.
+        if tries >= if is_crowded(&why) { TRIES * 2 } else { TRIES } {
             return Err(why);
         }
-        let wait = Duration::from_secs_f64(wait.unwrap_or_else(|| f64::from(1u32 << (tries - 1))));
+        let wait = Duration::from_secs_f64(wait.unwrap_or_else(|| f64::from(1u32 << (tries - 1).min(4))));
         on(Delta::Retry(why));
         tokio::time::sleep(wait).await;
     }
+}
+
+/// An empty account, which is also a 429 with some, does not fill by waiting.
+fn is_broke(why: &str) -> bool {
+    ["insufficient_quota", "billing", "balance", "credit"].iter().any(|w| why.contains(w))
+}
+
+/// Too many questions at the same time or in the same minute. Some advise you
+/// to buy more in the same breath.
+fn is_crowded(why: &str) -> bool {
+    let said = why.split_once("(429): ").map_or("", |(_, s)| s).to_lowercase();
+    ["concurren", "rate limit", "rate_limit", "per minute", "per second", "slow down", "overloaded"].iter().any(|w| said.contains(w))
 }
 
 /// Each side speaks once at a time, and results come before words.
@@ -522,11 +534,59 @@ mod tests {
     }
 
     #[test]
+    fn a_queue_is_not_an_empty_account() {
+        let why = |s: &str| refusal(429, json!({"error": {"message": s}}).to_string().as_bytes());
+        let queue = why("This account is at its limit of 5 concurrent requests. Wait for one to finish, or buy a credit pack.");
+        assert!(is_broke(&queue) && is_crowded(&queue));
+        let empty = why("insufficient_quota: check your plan and billing details");
+        assert!(is_broke(&empty) && !is_crowded(&empty));
+    }
+
+    #[test]
     fn a_setting_that_is_not_known_is_left_out() {
         let mut body = json!({"model": "x", "reasoning_effort": "max"});
         assert!(strip(&mut body, "Unknown parameter: reasoning_effort"));
         assert_eq!(body, json!({"model": "x"}));
         assert!(!strip(&mut body, "Unknown parameter: reasoning_effort"));
+    }
+
+    fn provider(id: &str, wire: Wire) -> Provider {
+        Provider { id: id.into(), name: id.into(), wire, base: "http://x".into(), env: vec![], key_page: None, local: false, custom: false }
+    }
+
+    fn asking<'a>(provider: &'a Provider, model: &'a str, msgs: &'a [Msg]) -> Request<'a> {
+        Request { provider, key: None, model, system: "s", msgs, tools: &[], effort: Effort::Auto, output: None }
+    }
+
+    #[test]
+    fn thoughts_for_those_who_demand_them() {
+        let call = Part::Call { id: "a".into(), name: "ls".into(), args: json!({}), signature: None };
+        let msgs = [Msg::user("x"), Msg { role: Role::Assistant, parts: vec![Part::Text("Looking.".into()), call], from: Some("other".into()) }];
+        let p = provider("deepseek", Wire::Chat);
+        assert_eq!(chat::body(&asking(&p, "deepseek-chat", &msgs))["messages"][2]["reasoning_content"], "Looking.");
+        let p = provider("zai", Wire::Chat);
+        assert!(chat::body(&asking(&p, "glm", &msgs))["messages"][2].get("reasoning_content").is_none());
+    }
+
+    #[test]
+    fn words_on_the_way_are_not_taken_for_the_answer() {
+        let mut read = Box::<responses::Reader>::default();
+        let message = |phase: &str, text: &str| {
+            json!({"type": "response.output_item.done", "item": {"type": "message", "phase": phase, "content": [{"type": "output_text", "text": text}]}})
+        };
+        for e in [message("commentary", "a"), message("final_answer", "b"), json!({"type": "response.completed", "response": {}})] {
+            read.event(&e, &mut |_| {}).unwrap();
+        }
+        let (parts, ..) = read.end().unwrap();
+        let msgs = [Msg { role: Role::Assistant, parts, from: Some("openai".into()) }];
+        assert_eq!(msgs[0].text(), "a\nb");
+        let p = provider("openai", Wire::Responses);
+        let input = responses::body(&asking(&p, "gpt-5", &msgs))["input"].clone();
+        assert_eq!((&input[0]["phase"], &input[1]["phase"]), (&json!("commentary"), &json!("final_answer")));
+        assert_eq!((&input[0]["content"][0]["text"], input.as_array().unwrap().len()), (&json!("a"), 2));
+        // Nobody else has to do with them.
+        let p = provider("other", Wire::Responses);
+        assert!(responses::body(&asking(&p, "gpt-5", &msgs))["input"][0].get("phase").is_none());
     }
 
     #[test]

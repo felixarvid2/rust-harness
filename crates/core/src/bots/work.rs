@@ -246,7 +246,7 @@ async fn source(bot: &Bot, config: &Config, keys: &Keys) -> Result<(engine::Choi
     let choice = choice.ok_or_else(|| tr("ingen modell är vald", "no model is chosen").to_string())?;
     // The size of the model's memory and its price are in the list.
     if let Some(p) = config.provider(&choice.engine) {
-        let _ = choose::models_of(&p, config, keys.get(&p), false).await;
+        choose::know(&p, config, keys.get(&p)).await;
     }
     let source = choose::source(&choice, config, keys)?;
     Ok((choice, source))

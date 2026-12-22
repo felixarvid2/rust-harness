@@ -19,8 +19,8 @@ use loriner_core::{
 use crate::{
     app::{self, App, Message},
     icons::{Icon, colored, icon, mark},
+    live::Shown,
     settings::Tab,
-    side::count_lines,
     style::*,
     words,
 };
@@ -150,9 +150,9 @@ fn entry<'a>(a: &'a App, i: usize, e: &'a Entry) -> El<'a> {
             .padding([8, 0, 4, 0])
             .into()
         }
-        Entry::Text(t) => match l.shown.get(i).and_then(Option::as_ref) {
-            Some((c, _)) => container(written(c)).padding([0, 8]).into(),
-            None => container(text::body(t.as_str())).padding([0, 8]).into(),
+        Entry::Text(t) => match l.shown.get(i) {
+            Some(Shown::Text(c, _)) => container(written(c)).padding([0, 8]).into(),
+            _ => container(text::body(t.as_str())).padding([0, 8]).into(),
         },
         Entry::Thinking { text: t, took } => {
             let label = if *took == 0 {
@@ -167,7 +167,10 @@ fn entry<'a>(a: &'a App, i: usize, e: &'a Entry) -> El<'a> {
             let line = fold(i, Icon::Bulb, soft_ink, &label, about, flipped, Vec::new());
             if flipped { folded(line, soft(t.trim()).wrapping(Wrapping::WordOrGlyph).into()) } else { line }
         }
-        Entry::Tool { tool, output, diff, state, took } => used(i, tool, output, diff.as_deref(), *state, *took, flipped),
+        Entry::Tool { tool, output, diff, state, took } => {
+            let lines = if let Some(Shown::Lines(p, m)) = l.shown.get(i) { Some((*p, *m)) } else { None };
+            used(i, tool, output, diff.as_deref().zip(lines), *state, *took, flipped)
+        }
         Entry::Notice(n) => row![colored(Icon::Spark, 14, soft_ink), soft(n.as_str()).wrapping(Wrapping::WordOrGlyph)]
             .spacing(8)
             .padding([2, 8])
@@ -301,8 +304,8 @@ fn folded<'a>(line: El<'a>, inside: El<'a>) -> El<'a> {
     column![line, inside].into()
 }
 
-fn used<'a>(i: usize, tool: &'a Tool, output: &'a str, diff: Option<&'a str>, state: State, took: u64, flipped: bool) -> El<'a> {
-    let lines = diff.map(count_lines);
+fn used<'a>(i: usize, tool: &'a Tool, output: &'a str, diff: Option<(&'a str, (usize, usize))>, state: State, took: u64, flipped: bool) -> El<'a> {
+    let lines = diff.map(|d| d.1);
     // A small change is shown at once, everything else when asked for.
     let small = lines.is_some_and(|(p, m)| p + m > 0 && p + m <= SMALL);
     let open = small != flipped;
@@ -333,7 +336,7 @@ fn used<'a>(i: usize, tool: &'a Tool, output: &'a str, diff: Option<&'a str>, st
         inside = inside.push(mono(tool.title.as_str()));
     }
     match diff {
-        Some(d) => inside = inside.push(changes(d, None)),
+        Some((d, _)) => inside = inside.push(changes(d, None)),
         None if output.trim().is_empty() => {
             let word = if state == State::Running { tr("Inget än.", "Nothing yet.") } else { tr("Inget att visa.", "Nothing to show.") };
             inside = inside.push(soft(word));
@@ -352,6 +355,12 @@ fn printed(output: &str) -> El<'_> {
         .width(Length::Fill)
         .class(lined(|t| shade(t, 0.045), hair, 10.0))
         .into()
+}
+
+/// The lines that came and went in a unified diff.
+pub fn count_lines(diff: &str) -> (usize, usize) {
+    let lines = || diff.lines().filter(|l| !l.starts_with("+++") && !l.starts_with("---"));
+    (lines().filter(|l| l.starts_with('+')).count(), lines().filter(|l| l.starts_with('-')).count())
 }
 
 /// A diff with its colours.
@@ -469,4 +478,14 @@ fn begin(a: &App) -> El<'_> {
         ));
     }
     mouse_area(all).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lines_of_a_diff() {
+        assert_eq!(count_lines("--- a\n+++ b\n@@ -1 +1,2 @@\n-x\n+y\n+z\n w\n"), (2, 1));
+    }
 }

@@ -69,8 +69,19 @@ pub fn cached(p: &Provider) -> Option<(Vec<Model>, bool)> {
     Some((models, age.is_some_and(|a| a < FRESH)))
 }
 
+/// Whether the list was waited for in vain not long ago.
+pub fn is_slow(p: &Provider) -> bool {
+    let time = fs::metadata(cache_file(p).with_extension("slow")).and_then(|m| m.modified()).ok();
+    time.and_then(|t| SystemTime::now().duration_since(t).ok()).is_some_and(|a| a < FRESH)
+}
+
+pub fn mark_slow(p: &Provider) {
+    let _ = crate::paths::write_private(&cache_file(p).with_extension("slow"), b"");
+}
+
 pub fn forget(p: &Provider) {
     let _ = fs::remove_file(cache_file(p));
+    let _ = fs::remove_file(cache_file(p).with_extension("slow"));
 }
 
 pub async fn fetch(p: &Provider, key: Option<&str>) -> Result<Vec<Model>, String> {

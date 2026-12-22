@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/core", "crates/app"]
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -19,3 +20,8 @@ strip = true
 [profile.dev.package."*"]
 opt-level = 2
 debug = false
+
+# The window is drawn by the CPU, and what draws it has been made faster here.
+# See vendor/iced_tiny_skia/README.md.
+[patch."https://github.com/pop-os/libcosmic"]
+iced_tiny_skia = { path = "vendor/iced_tiny_skia" }

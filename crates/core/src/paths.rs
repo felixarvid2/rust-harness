@@ -34,6 +34,11 @@ pub fn cache() -> PathBuf {
     xdg("XDG_CACHE_HOME", ".cache")
 }
 
+/// As seen from a folder, if it is in there.
+pub fn under(path: &Path, folder: &Path) -> String {
+    path.strip_prefix(folder).map_or_else(|_| short(path), |p| p.display().to_string())
+}
+
 /// "~/src/x" for a folder at home.
 pub fn short(path: &Path) -> String {
     match path.strip_prefix(home()) {

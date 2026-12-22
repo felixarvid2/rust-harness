@@ -2618,7 +2618,6 @@ dependencies = [
 [[package]]
 name = "iced_tiny_skia"
 version = "0.14.0"
-source = "git+https://github.com/pop-os/libcosmic?rev=be7937d5c2495d002311709d0e68c3f8f845265a#be7937d5c2495d002311709d0e68c3f8f845265a"
 dependencies = [
  "bytemuck",
  "cosmic-text",
@@ -3383,11 +3382,13 @@ name = "loriner"
 version = "0.1.0"
 dependencies = [
  "futures",
+ "iced_tiny_skia",
  "libc",
  "libcosmic",
  "loriner-core",
  "serde_json",
  "tempfile",
+ "tiny-skia 0.11.4",
  "tokio",
  "zbus 6.8.0",
 ]
@@ -3401,6 +3402,7 @@ dependencies = [
  "ignore",
  "jiff 1.1.1",
  "libc",
+ "memchr",
  "regex",
  "reqwest",
  "serde",

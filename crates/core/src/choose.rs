@@ -1,5 +1,7 @@
 //! From "deepseek/deepseek-v4-pro" or a click to what the engine needs.
 
+use std::time::Duration;
+
 use crate::{
     accounts::{self, Account, Status},
     config::{Config, KeyFrom, Keys},
@@ -58,6 +60,24 @@ pub async fn models_of(provider: &Provider, config: &Config, key: Option<String>
         }
         Err(_) if !named.is_empty() => Ok(named.iter().map(|id| models::guess(&provider.id, id)).collect()),
         Err(e) => Err(e),
+    }
+}
+
+/// So long is waited for a list of models that was never fetched before.
+const PATIENCE: Duration = Duration::from_millis(1500);
+
+/// See to it that the size and the price of the models are known, without
+/// having the question wait: an old list is used while a new one is fetched.
+pub async fn know(provider: &Provider, config: &Config, key: Option<String>) {
+    let cached = models::cached(provider);
+    if matches!(cached, Some((_, true))) {
+        return;
+    }
+    let (p, c) = (provider.clone(), config.clone());
+    let fetching = tokio::spawn(async move { models_of(&p, &c, key, false).await });
+    // It goes on by itself, for the next time.
+    if cached.is_none() && !models::is_slow(provider) && !matches!(tokio::time::timeout(PATIENCE, fetching).await, Ok(Ok(Ok(_)))) {
+        models::mark_slow(provider);
     }
 }
 

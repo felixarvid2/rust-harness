@@ -289,9 +289,10 @@ async fn ask(args: Vec<String>) -> Result<(), String> {
     }
     // The size of the model's memory and its price are in the list.
     if let Some(p) = config.provider(&choice.engine) {
-        let list = choose::models_of(&p, &config, keys.get(&p), false).await;
-        if let (true, Ok(list)) = (choice.model.is_empty(), &list)
-            && let Some(m) = choose::good(list)
+        if !choice.model.is_empty() {
+            choose::know(&p, &config, keys.get(&p)).await;
+        } else if let Ok(list) = choose::models_of(&p, &config, keys.get(&p), false).await
+            && let Some(m) = choose::good(&list)
         {
             choice.model.clone_from(&m.id);
         }

@@ -69,6 +69,11 @@ fn user(r: &Request<'_>, m: &Msg, out: &mut Vec<Value>) {
     }
 }
 
+fn wants_thoughts(r: &Request<'_>) -> bool {
+    let name = r.model.to_lowercase();
+    ["deepseek", "moonshot"].contains(&r.provider.id.as_str()) || name.contains("deepseek") || name.contains("kimi")
+}
+
 fn assistant(r: &Request<'_>, m: &Msg) -> Value {
     let text = m.text();
     let mut msg = object([("role", json!("assistant"))]);
@@ -90,6 +95,11 @@ fn assistant(r: &Request<'_>, m: &Msg) -> Value {
             }
             _ => {}
         }
+    }
+    // DeepSeek and Kimi refuse a call without the thoughts before it, also where
+    // another model made it and had none to show.
+    if !calls.is_empty() && wants_thoughts(r) && !msg.contains_key("reasoning_content") && !msg.contains_key("reasoning") {
+        msg.insert("reasoning_content".into(), json!(if text.is_empty() { "(no thoughts)" } else { &text }));
     }
     if !calls.is_empty() {
         msg.insert("tool_calls".into(), json!(calls));

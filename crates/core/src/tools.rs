@@ -14,17 +14,18 @@ use std::{
 
 use ignore::{WalkBuilder, WalkState};
 use serde_json::{Value, json};
-use similar::TextDiff;
+use similar::{DiffTag, TextDiff};
 use tokio::io::AsyncReadExt;
 
 use crate::{
+    check, edit,
     event::{Change, Kind, Step, StepStatus},
     permission::{Access, real},
     wire::{Spec, UNREADABLE},
 };
 
 /// The most of a result the model is given.
-const MOST: usize = 40_000;
+const MOST: usize = 30_000;
 const MOST_LINES: usize = 2000;
 const MOST_FOUND: usize = 250;
 const MOST_FILE: u64 = 10 << 20;
@@ -141,17 +142,39 @@ impl Action {
             let end: String = raw.as_str().unwrap_or_default().chars().rev().take(80).collect::<Vec<_>>().into_iter().rev().collect();
             return Err(format!("the arguments are not valid JSON (they end with: {end:?}). Nothing was done. Try again, with less at a time."));
         }
-        let text = |k: &str| match args.get(k) {
+        // Models have learnt other names in other places.
+        let get = |k: &str| {
+            let other: &[&str] = match k {
+                "path" => &["file_path", "filePath", "filename", "file", "directory", "dir"],
+                "old" => &["old_string", "oldString", "old_str", "old_text", "search"],
+                "new" => &["new_string", "newString", "new_str", "new_text", "replace"],
+                "all" => &["replace_all", "replaceAll"],
+                "content" => &["contents", "file_text", "text"],
+                "command" => &["cmd", "script"],
+                "from" => &["offset", "start_line", "start"],
+                "pattern" => &["query", "regex"],
+                "glob" => &["include"],
+                "files" => &["files_only"],
+                "ignore_case" => &["case_insensitive", "-i"],
+                _ => &[],
+            };
+            args.get(k).or_else(|| other.iter().find_map(|o| args.get(o)))
+        };
+        let text = |k: &str| match get(k) {
             Some(Value::String(s)) => Ok(s.clone()),
-            Some(Value::Null) | None => Err(format!("{k} is missing")),
+            Some(Value::Null) | None => {
+                let given: Vec<&str> = args.as_object().into_iter().flat_map(|a| a.keys().map(String::as_str)).collect();
+                let given = if given.is_empty() { "nothing".into() } else { given.join(", ") };
+                Err(format!("{k} is missing: the call had {given}. Nothing was done. Call {name} again with all it needs."))
+            }
             Some(v) => Ok(v.to_string()),
         };
-        let some = |k: &str| args.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
+        let some = |k: &str| get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
         // Small models write numbers and truths as text.
-        let number = |k: &str| args.get(k).and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()));
-        let truth = |k: &str| args.get(k).is_some_and(|v| v == true || v == "true");
+        let number = |k: &str| get(k).and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()));
+        let truth = |k: &str| get(k).is_some_and(|v| v == true || v == "true");
         let path = || {
-            text("path").or_else(|e| text("file_path").map_err(|_| e)).and_then(|p| {
+            text("path").and_then(|p| {
                 if p.is_empty() { Err("path is empty".to_string()) } else { Ok(real(cwd, &p)) }
             })
         };
@@ -201,7 +224,7 @@ impl Action {
                 Action::Plan(steps.iter().filter_map(step).collect())
             }
             TASK => Action::Task { title: some("title").unwrap_or_else(|| "…".into()), prompt: text("prompt")? },
-            other => return Err(format!("there is no tool called {other}")),
+            other => return Err(format!("there is no tool called {other}. Look at the names of those you have.")),
         })
     }
 
@@ -257,6 +280,12 @@ impl Action {
 
     /// The file as it would become: for the question, before anything is done.
     pub fn preview(&self, seen: &Seen) -> Result<Option<Change>, String> {
+        Ok(self.change(seen)?.map(|c| c.0))
+    }
+
+    /// The change, and the lines where an edit ends up.
+    #[allow(clippy::type_complexity)]
+    fn change(&self, seen: &Seen) -> Result<Option<(Change, Option<(usize, usize)>)>, String> {
         let (path, before) = match self {
             Action::Edit { path, .. } | Action::Write { path, .. } => match fs::metadata(path) {
                 Ok(m) if m.is_dir() => return Err(format!("{} is a folder", path.display())),
@@ -278,18 +307,21 @@ impl Action {
             }
             None => None,
         };
+        let mut place = None;
         let after = match self {
             Action::Write { content, .. } => content.clone(),
             Action::Edit { old, new, all, .. } => {
                 let text = before.as_deref().ok_or("there is no such file")?;
-                replace(text, old, new, *all)?
+                let (after, line, count) = edit::replace(text, old, new, *all)?;
+                place = Some((line, count));
+                after
             }
             _ => unreachable!(),
         };
         if before.as_deref() == Some(after.as_str()) {
             return Err("that changes nothing".into());
         }
-        Ok(Some(Change { path: path.display().to_string(), before, after }))
+        Ok(Some((Change { path: path.display().to_string(), before, after }, place)))
     }
 
     /// Do it. `more` hears the output of a command as it comes. A call that is
@@ -302,9 +334,15 @@ impl Action {
             Action::Task { .. } => Outcome::failed("not possible here"),
             quiet => {
                 let (cwd, seen) = (cwd.to_path_buf(), seen.clone());
-                tokio::task::spawn_blocking(move || quiet.on_disk(&cwd, &seen))
+                let mut done = tokio::task::spawn_blocking(move || quiet.on_disk(&cwd, &seen))
                     .await
-                    .unwrap_or_else(|e| Outcome::failed(e.to_string()))
+                    .unwrap_or_else(|e| Outcome::failed(e.to_string()));
+                if let Some(c) = &done.change
+                    && let Some(why) = check::trouble(Path::new(&c.path), &c.after).await
+                {
+                    done.text.push_str(&format!("\nBut it is not valid as it is now: {why}"));
+                }
+                done
             }
         }
     }
@@ -319,7 +357,7 @@ impl Action {
             Action::Glob { pattern, path } => glob(cwd, pattern, path),
             Action::Edit { .. } | Action::Write { .. } => {
                 // Looked at again: the file may have changed while the user thought.
-                let change = match self.preview(seen) {
+                let (change, place) = match self.change(seen) {
                     Ok(Some(c)) => c,
                     Ok(None) => return Outcome::failed("nothing to do"),
                     Err(e) => return Outcome::failed(e),
@@ -327,8 +365,16 @@ impl Action {
                 return match put(Path::new(&change.path), &change.after) {
                     Ok(()) => {
                         seen.saw(Path::new(&change.path), change.after.as_bytes());
-                        let text = if change.before.is_none() { "The file was created." } else { "The file was changed." };
-                        Outcome { text: text.into(), failed: false, change: Some(change) }
+                        let mut text = String::from(if change.before.is_none() { "The file was created." } else { "The file was changed." });
+                        // Saves the model from reading it again to be sure.
+                        if let Some((line, count)) = place {
+                            let from = line.saturating_sub(2).max(1);
+                            text.push_str(&format!(" It says now:\n{}", edit::numbered(&change.after, from, line - from + count + 2)));
+                        }
+                        if let Some(note) = change.before.as_ref().and_then(|b| edit::lost(b, &change.after)) {
+                            text.push_str(&format!("\n{note}"));
+                        }
+                        Outcome { text, failed: false, change: Some(change) }
                     }
                     Err(e) => Outcome::failed(format!("{}: {e}", change.path)),
                 };
@@ -343,27 +389,6 @@ impl Action {
 }
 
 // --- files --------------------------------------------------------------------------
-
-fn replace(text: &str, old: &str, new: &str, all: bool) -> Result<String, String> {
-    if old.is_empty() {
-        return Err("old is empty: use write for a new file".into());
-    }
-    if old == new {
-        return Err("old and new are the same".into());
-    }
-    // A file with \r\n is shown and written without the \r.
-    let (old, new) = if text.contains("\r\n") && !old.contains('\r') {
-        (old.replace('\n', "\r\n"), new.replace("\r\n", "\n").replace('\n', "\r\n"))
-    } else {
-        (old.to_string(), new.to_string())
-    };
-    match text.matches(&old).count() {
-        0 => Err("old was not found in the file. Read the file again: it must match exactly, with spaces and tabs.".into()),
-        1 => Ok(text.replacen(&old, &new, 1)),
-        _ if all => Ok(text.replace(&old, &new)),
-        n => Err(format!("old is found {n} times. Include more lines around it, or set all to true.")),
-    }
-}
 
 /// Write in place, so that links, owner and mode stay as they are.
 pub fn put(path: &Path, content: &str) -> std::io::Result<()> {
@@ -383,6 +408,15 @@ pub fn diff(c: &Change) -> String {
         .context_radius(3)
         .missing_newline_hint(false)
         .to_string()
+}
+
+/// How many lines came and went.
+pub fn count_lines(before: &str, after: &str) -> (usize, usize) {
+    let diff = TextDiff::configure().timeout(Duration::from_millis(200)).diff_lines(before, after);
+    diff.ops().iter().fold((0, 0), |(plus, minus), op| match op.tag() {
+        DiffTag::Equal => (plus, minus),
+        _ => (plus + op.new_range().len(), minus + op.old_range().len()),
+    })
 }
 
 fn read(path: &Path, from: usize, limit: usize, seen: &Seen) -> Result<String, String> {
@@ -471,6 +505,42 @@ fn shown(p: &Path, cwd: &Path) -> String {
     p.strip_prefix(cwd).unwrap_or(p).display().to_string()
 }
 
+/// Read a file into the same room as the one before it. False: it is not text,
+/// or too large.
+fn text_of(path: &Path, bytes: &mut Vec<u8>) -> bool {
+    use std::io::Read;
+    bytes.clear();
+    let Ok(f) = fs::File::open(path) else { return false };
+    let read = f.take(MOST_FILE + 1).read_to_end(bytes);
+    read.is_ok() && bytes.len() as u64 <= MOST_FILE && memchr::memchr(0, &bytes[..bytes.len().min(8000)]).is_none()
+}
+
+/// The lines where the expression is found, with their numbers. The text is
+/// searched as a whole, which is much faster than line by line.
+fn matching(find: &regex::bytes::Regex, bytes: &[u8]) -> Vec<String> {
+    let mut lines = Vec::new();
+    let (mut at, mut number, mut counted) = (0, 1, 0);
+    while let Some(m) = find.find_at(bytes, at) {
+        // The end of the last line is not a line.
+        if m.start() == bytes.len() && bytes.last().is_none_or(|b| *b == b'\n') {
+            break;
+        }
+        let from = memchr::memrchr(b'\n', &bytes[..m.start()]).map_or(0, |i| i + 1);
+        let to = memchr::memchr(b'\n', &bytes[m.start()..]).map_or(bytes.len(), |i| m.start() + i);
+        number += memchr::memchr_iter(b'\n', &bytes[counted..from]).count();
+        counted = from;
+        // What reaches over the end of a line has to be found in the line itself.
+        if m.end() <= to || find.is_match(&bytes[from..to]) {
+            lines.push(format!("{number}: {}", cut(String::from_utf8_lossy(&bytes[from..to]).trim_end(), 300)));
+        }
+        at = to + 1;
+        if at > bytes.len() || lines.len() > MOST_FOUND * 20 {
+            break;
+        }
+    }
+    lines
+}
+
 fn grep(cwd: &Path, pattern: &str, path: &Path, glob: Option<&str>, ignore_case: bool, files: bool) -> Result<String, String> {
     let find = regex::bytes::RegexBuilder::new(pattern)
         .case_insensitive(ignore_case)
@@ -480,33 +550,22 @@ fn grep(cwd: &Path, pattern: &str, path: &Path, glob: Option<&str>, ignore_case:
     let found: Mutex<Vec<(PathBuf, Vec<String>)>> = Mutex::default();
     let count = std::sync::atomic::AtomicUsize::new(0);
     walk(path, glob)?.build_parallel().run(|| {
-        Box::new(|entry| {
+        // Each thread has its own expression and room for a file, and uses them again.
+        let (find, mut bytes, found, count) = (find.clone(), Vec::new(), &found, &count);
+        Box::new(move |entry| {
             use std::sync::atomic::Ordering::Relaxed;
             if count.load(Relaxed) > MOST_FOUND * 20 {
                 return WalkState::Quit;
             }
             let Ok(entry) = entry else { return WalkState::Continue };
-            if !entry.file_type().is_some_and(|t| t.is_file()) || entry.metadata().map_or(true, |m| m.len() > MOST_FILE) {
+            if !entry.file_type().is_some_and(|t| t.is_file()) || !text_of(entry.path(), &mut bytes) {
                 return WalkState::Continue;
             }
-            let Ok(bytes) = fs::read(entry.path()) else { return WalkState::Continue };
-            if bytes.iter().take(8000).any(|b| *b == 0) || !find.is_match(&bytes) {
-                return WalkState::Continue;
+            let lines = if files { find.is_match(&bytes).then(Vec::new) } else { Some(matching(&find, &bytes)).filter(|l| !l.is_empty()) };
+            if let Some(lines) = lines {
+                count.fetch_add(lines.len().max(1), Relaxed);
+                found.lock().unwrap().push((entry.into_path(), lines));
             }
-            let mut lines = Vec::new();
-            if !files {
-                for (n, line) in bytes.split(|b| *b == b'\n').enumerate() {
-                    if find.is_match(line) {
-                        let line = String::from_utf8_lossy(line);
-                        lines.push(format!("{}: {}", n + 1, cut(line.trim_end(), 300)));
-                    }
-                }
-                if lines.is_empty() {
-                    return WalkState::Continue;
-                }
-            }
-            count.fetch_add(lines.len().max(1), Relaxed);
-            found.lock().unwrap().push((entry.into_path(), lines));
             WalkState::Continue
         })
     });
@@ -547,16 +606,21 @@ fn glob(cwd: &Path, pattern: &str, path: &Path) -> Result<String, String> {
         .build()
         .map_err(|e| format!("pattern: {e}"))?
         .compile_matcher();
-    let mut found: Vec<(SystemTime, PathBuf)> = Vec::new();
-    for e in walk(path, None)?.build().flatten() {
-        let p = e.path();
-        if e.file_type().is_some_and(|t| t.is_file())
-            && (find.is_match(p.strip_prefix(path).unwrap_or(p)) || find.is_match(p))
-        {
-            let time = e.metadata().ok().and_then(|m| m.modified().ok()).unwrap_or(SystemTime::UNIX_EPOCH);
-            found.push((time, p.into()));
-        }
-    }
+    let found: Mutex<Vec<(SystemTime, PathBuf)>> = Mutex::default();
+    walk(path, None)?.build_parallel().run(|| {
+        Box::new(|e| {
+            let Ok(e) = e else { return WalkState::Continue };
+            let p = e.path();
+            if e.file_type().is_some_and(|t| t.is_file())
+                && (find.is_match(p.strip_prefix(path).unwrap_or(p)) || find.is_match(p))
+            {
+                let time = e.metadata().ok().and_then(|m| m.modified().ok()).unwrap_or(SystemTime::UNIX_EPOCH);
+                found.lock().unwrap().push((time, e.into_path()));
+            }
+            WalkState::Continue
+        })
+    });
+    let mut found = found.into_inner().unwrap();
     if found.is_empty() {
         return Ok("(nothing found)".into());
     }
@@ -647,7 +711,11 @@ async fn bash(command: &str, cwd: &Path, timeout: Duration, more: &(dyn Fn(&str)
     drop(family);
     let mut text = kept.end();
     if timed_out {
-        text.push_str(&format!("\n(stopped after {} s)", timeout.as_secs()));
+        text.push_str(&format!(
+            "\n(It was not done after {} s and was stopped, with all it had started. If it needs longer, set timeout; if it never ends, \
+            like a server, start it with & and use it in the same command.)",
+            timeout.as_secs()
+        ));
         return Outcome::failed(text.trim_start().to_string());
     }
     let status = match status {
@@ -989,7 +1057,7 @@ mod tests {
         assert_eq!((bad.failed, bad.text.as_str()), (true, "x\n(exit status 3)"));
         let start = std::time::Instant::now();
         let late = run("bash", json!({"command": "echo före; sleep 30", "timeout": 1}), &cwd, &seen).await;
-        assert!(late.failed && late.text.contains("före") && late.text.contains("stopped after 1 s"));
+        assert!(late.failed && late.text.contains("före") && late.text.contains("not done after 1 s"));
         // One left behind neither holds us up nor lives on.
         let left = run("bash", json!({"command": "sleep 31.4159 & echo klar"}), &cwd, &seen).await;
         assert_eq!(left.text, "klar\n");
@@ -999,6 +1067,26 @@ mod tests {
         assert!(look.stdout.is_empty());
         let long = run("bash", json!({"command": "seq 1 100000"}), &cwd, &seen).await.text;
         assert!(long.len() < MOST + 200 && long.starts_with("1\n2\n") && long.ends_with("100000\n") && long.contains("left out"));
+    }
+
+    #[test]
+    fn matching_is_the_same_as_line_by_line() {
+        let texts = ["", "\n", "a", "a\n", "ab\nxa\n\na b\r\nlast a", "\n\na\n\n", "å a\nä\n"];
+        for expression in ["a", "^a", "a$", "^$", "x|b", "[^a]$", "", "a.*b"] {
+            let find = regex::bytes::RegexBuilder::new(expression).multi_line(true).build().unwrap();
+            for t in texts {
+                let slow: Vec<String> = t
+                    .lines()
+                    .enumerate()
+                    .filter(|(_, l)| find.is_match(l.as_bytes()))
+                    .map(|(n, l)| format!("{}: {}", n + 1, l.trim_end()))
+                    .collect();
+                // With \r\n a line has one letter more than lines() says.
+                if !t.contains('\r') || !expression.contains('$') {
+                    assert_eq!(matching(&find, t.as_bytes()), slow, "{expression:?} in {t:?}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -1019,8 +1107,11 @@ mod tests {
     fn broken_calls_are_explained() {
         let cwd = Path::new("/");
         assert!(Action::parse("write", &json!({UNREADABLE: "{\"path\": \"a"}), cwd).unwrap_err().contains("not valid JSON"));
-        assert_eq!(Action::parse("read", &json!({}), cwd).unwrap_err(), "path is missing");
-        assert!(Action::parse("read", &json!({"file_path": "a"}), cwd).is_ok());
+        let e = Action::parse("edit", &json!({"old_string": "a", "new_string": "b"}), cwd).unwrap_err();
+        assert!(e.starts_with("path is missing: the call had old_string, new_string."), "{e}");
+        let other = json!({"file_path": "a", "old_string": "x", "new_string": "y", "replace_all": "true"});
+        let same = Action::Edit { path: "/a".into(), old: "x".into(), new: "y".into(), all: true };
+        assert_eq!(Action::parse("edit", &other, cwd), Ok(same));
     }
 
     #[test]
