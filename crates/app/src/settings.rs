@@ -25,7 +25,7 @@ use tokio::sync::mpsc;
 use crate::{
     app::{App, List, Message as All},
     icons::{Icon, colored, icon, mark},
-    style::*,
+    style::{search as search_field, *},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -471,12 +471,12 @@ pub fn view(a: &App, tab: Tab) -> El<'_> {
         Tab::Tools => tools(a),
         Tab::General => general(a),
     };
-    let mut all = column![].spacing(12).max_width(720);
+    let mut all = column![].spacing(12).width(Length::Fill);
     if let Some(p) = &a.problem {
         all = all.push(container(painted(text::body(p.as_str()), in_bad)).padding([4, 2]));
     }
     let inside = all.push(text::title3(tab.name())).push(inside);
-    scrollable(container(container(inside).padding(28)).center_x(Length::Fill)).width(Length::Fill).height(Length::Fill).into()
+    scrollable(container(container(inside).padding(28).max_width(776)).center_x(Length::Fill)).width(Length::Fill).height(Length::Fill).into()
 }
 
 fn all_accounts(a: &App) -> El<'_> {
@@ -596,10 +596,7 @@ fn keys(a: &App) -> El<'_> {
             "The keys are kept in a file that only you can read, and are sent only to their provider.",
         )),
         row![
-            text_input::search_input(tr("Sök leverantör", "Search for a provider"), s.search.as_str())
-                .on_input(|t| say(Message::Search(t)))
-                .on_clear(say(Message::Search(String::new())))
-                .width(Length::Fill),
+            search_field(tr("Sök leverantör", "Search for a provider"), s.search.as_str(), |t| say(Message::Search(t))),
             word(Some(Icon::Plus), tr("Egen leverantör", "Your own provider"), NORMAL, say(Message::Custom(!s.form.shown))),
         ]
         .spacing(8)
@@ -664,11 +661,9 @@ fn provider<'a>(a: &'a App, p: &'a Provider) -> El<'a> {
     }
     if open {
         let id = p.id.clone();
-        let field = text_input::secure_input(tr("Klistra in nyckeln", "Paste the key"), s.key_text.as_str(), None, true)
+        let field = secret(tr("Klistra in nyckeln", "Paste the key"), s.key_text.as_str(), |t| say(Message::KeyText(t)))
             .id(key_id())
-            .on_input(|t| say(Message::KeyText(t)))
-            .on_submit(move |_| say(Message::SaveKey(id.clone())))
-            .width(Length::Fill);
+            .on_submit(move |_| say(Message::SaveKey(id.clone())));
         let mut line = row![field].spacing(8).align_y(Alignment::Center);
         if let Some(page) = p.key_page.as_ref().filter(|p| !p.is_empty()) {
             line = line.push(word(Some(Icon::Out), tr("Skapa en", "Make one"), QUIET, All::Link(page.clone())));
@@ -696,10 +691,7 @@ fn custom(f: &Form) -> El<'_> {
         };
         wires = wires.push(press(text::body(name), if f.wire == w { LIT } else { CHIP }, say(Message::Wire(w))));
     }
-    let key: El = text_input::secure_input(tr("Om det behövs en", "If one is needed"), f.key.as_str(), None, true)
-        .on_input(|t| say(Message::CustomKey(t)))
-        .width(Length::Fill)
-        .into();
+    let key: El = secret(tr("Om det behövs en", "If one is needed"), f.key.as_str(), |t| say(Message::CustomKey(t))).into();
     card(
         column![
             text::heading(tr("Egen leverantör", "Your own provider")),

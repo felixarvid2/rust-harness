@@ -97,8 +97,8 @@ impl Session {
         let mut current = words(models, "currentModelId");
         if list.is_empty() {
             // The newer way: a setting whose category is "model".
-            let options = r["configOptions"].as_array().into_iter().flatten();
-            if let Some(o) = options.filter(|o| o["category"] == "model").next() {
+            let mut options = r["configOptions"].as_array().into_iter().flatten();
+            if let Some(o) = options.find(|o| o["category"] == "model") {
                 list = o["options"].as_array().into_iter().flatten().map(|m| model(m, "value")).collect();
                 current = words(o, "currentValue");
             }

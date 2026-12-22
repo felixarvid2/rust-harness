@@ -34,8 +34,21 @@ fn main() {
         // Under X11 the renderer cannot draw on a window that is see-through.
         .transparent(std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty()))
         .size_limits(cosmic::iced::Limits::NONE.min_width(400.0).min_height(420.0));
+    let settings = match icon_theme() {
+        Some(name) => settings.default_icon_theme(name),
+        None => settings,
+    };
     if let Err(e) = cosmic::app::run::<app::App>(settings, app::Flags { folder }) {
         eprintln!("sele: {e}");
         std::process::exit(1);
     }
+}
+
+/// The buttons of the window take their pictures from the desktop's icons.
+/// Where COSMIC's are not installed: those of GNOME or KDE.
+fn icon_theme() -> Option<&'static str> {
+    let dirs = std::env::var("XDG_DATA_DIRS").ok().filter(|d| !d.is_empty());
+    let dirs = dirs.unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    let there = |theme: &str| std::env::split_paths(&dirs).any(|d| d.join("icons").join(theme).is_dir());
+    if there("Cosmic") { None } else { ["Adwaita", "breeze"].into_iter().find(|t| there(t)) }
 }

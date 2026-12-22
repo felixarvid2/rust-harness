@@ -331,3 +331,15 @@ pub fn menu<'a>(items: Vec<El<'a>>, width: f32) -> El<'a> {
 pub fn head<'a>(s: impl Into<Cow<'a, str>> + 'a) -> El<'a> {
     container(soft(s).font(cosmic::font::semibold())).padding([6, 10, 2, 10]).into()
 }
+
+/// A field to search in.
+pub fn search<'a>(hint: &'a str, value: &'a str, to: impl Fn(String) -> Message + 'a) -> widget::text_input::TextInput<'a, Message> {
+    let glass = container(colored(Icon::Search, 16, soft_ink)).padding([0, 4, 0, 10]);
+    widget::text_input::text_input(hint, value).leading_icon(glass.into()).on_input(to).width(Length::Fill)
+}
+
+/// A field for a key: what is written there is not shown.
+pub fn secret<'a>(hint: &'a str, value: &'a str, to: impl Fn(String) -> Message + 'a) -> widget::text_input::TextInput<'a, Message> {
+    let key = container(colored(Icon::Key, 16, soft_ink)).padding([0, 4, 0, 10]);
+    widget::text_input::text_input(hint, value).password().leading_icon(key.into()).on_input(to).width(Length::Fill)
+}

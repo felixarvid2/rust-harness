@@ -56,7 +56,7 @@ fn adapts(model: &str) -> bool {
     let numbers: Vec<u32> = rest.split(['-', '.']).filter_map(|p| p.parse().ok()).collect();
     match numbers[..] {
         [major, minor, ..] if minor < 100 => (major, minor) >= (4, 6),
-        [major, ..] => major >= 5 && major < 100,
+        [major, ..] => (5..100).contains(&major),
         [] => false,
     }
 }

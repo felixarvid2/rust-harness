@@ -677,8 +677,8 @@ impl Letters {
             _ => 0,
         };
         let rest = self.0.split_off(self.0.len() - keep);
-        let text = String::from_utf8_lossy(&std::mem::replace(&mut self.0, rest)).into_owned();
-        text
+        
+        String::from_utf8_lossy(&std::mem::replace(&mut self.0, rest)).into_owned()
     }
 }
 

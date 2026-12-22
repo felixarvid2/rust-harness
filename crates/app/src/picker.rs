@@ -3,7 +3,7 @@
 
 use cosmic::{
     iced::{Alignment, Length, widget::row},
-    widget::{column, container, scrollable, text, text_input},
+    widget::{column, container, scrollable, text},
 };
 use sele_core::{
     accounts::{Account, Status},
@@ -17,7 +17,7 @@ use crate::{
     composer::choice_words,
     icons::{Icon, colored, icon},
     settings::Tab,
-    style::*,
+    style::{search as search_field, *},
     words,
 };
 
@@ -148,11 +148,7 @@ pub fn view(a: &App) -> El<'_> {
         all.push(container(soft(words)).padding(16).into());
     }
 
-    let field = text_input::search_input(tr("Sök modell", "Search for a model"), a.search.as_str())
-        .id(app::search_id())
-        .on_input(Message::Search)
-        .on_clear(Message::Search(String::new()))
-        .width(Length::Fill);
+    let field = search_field(tr("Sök modell", "Search for a model"), a.search.as_str(), Message::Search).id(app::search_id());
     let foot = row![
         word(Some(Icon::Person), tr("Logga in", "Sign in"), QUIET, Message::ShowSettings(Some(Tab::Accounts))),
         word(Some(Icon::Key), tr("Lägg till API-nyckel", "Add an API key"), QUIET, Message::ShowSettings(Some(Tab::Models))),

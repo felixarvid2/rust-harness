@@ -34,8 +34,8 @@ const SMALL: usize = 24;
 
 /// Above the conversation: its name and folder.
 pub fn title(a: &App) -> El<'_> {
-    if let Some(t) = a.tab {
-        return text::heading(t.name()).into();
+    if a.tab.is_some() {
+        return text::heading(tr("Inställningar", "Settings")).into();
     }
     let m = &a.now.session.meta;
     if m.title.is_empty() {
@@ -389,7 +389,7 @@ fn welcome(a: &App) -> El<'_> {
         all = all.push(soft(tr(
             "Sele läser, skriver och kör i mappen du väljer, och frågar innan något ändras.",
             "Sele reads, writes and runs in the folder you choose, and asks before anything is changed.",
-        )));
+        )).align_x(Alignment::Center));
         let ideas: [(Icon, &str, &str); 4] = [
             (Icon::Search, tr("Förklara projektet", "Explain the project"), tr("Förklara vad projektet i den här mappen gör och hur det är uppbyggt.", "Explain what the project in this folder does and how it is built.")),
             (Icon::Alert, tr("Hitta en bugg", "Find a bug"), tr("Leta efter buggar i koden här och föreslå hur de kan rättas. Ändra inget än.", "Look for bugs in the code here and suggest how to fix them. Change nothing yet.")),
