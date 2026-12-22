@@ -150,6 +150,34 @@ Nycklar läses också ur miljön (`DEEPSEEK_API_KEY` och så vidare). `AGENTS.md
 cargo test --workspace
 ```
 
+`vendor/iced_tiny_skia` är den del av COSMIC:s verktygslåda som ritar fönstret, gjord snabbare; vad som är ändrat står i dess README.
+
+### Är den bra?
+
+`tools/eval/run.py` ger riktiga modeller arton små uppgifter, som att hitta ett fel, byta namn på något i ett helt projekt eller få ut något ur en lång logg, och kontrollerar vad de gjorde. Deras kommandon körs i en låda (`bubblewrap`), och det kostar vad modellerna kostar. Två versioner kan jämföras:
+
+```bash
+python3 tools/eval/run.py -m deepseek/deepseek-v4.1-flash -o ny.jsonl
+```
+
+```bash
+python3 tools/eval/run.py --show gammal.jsonl ny.jsonl
+```
+
+Det modellerna snubblade på fick avgöra vad motorn hjälper dem med. Den säger hur det är, och tjatar inte:
+
+- En ändring där raderna kopierats med radnummer eller fel indrag görs ändå. Går det inte visar svaret de rader som är närmast.
+- En fil som inte går att tolka efter en ändring påtalas genast.
+- Ett anrop där något saknas får veta vad som saknades.
+- Turen är inte slut medan en fil som efterfrågats saknas, eller medan ändrad kod aldrig har körts.
+- Blir samtalet för långt försvinner gamla stora resultat först, och först därefter sammanfattas det.
+
+Motorns fart, utan modell:
+
+```bash
+cargo run --release -p loriner-core --example speed
+```
+
 En ny version: höj versionen i `Cargo.toml` och berätta vad som är nytt i `docs/releases/vX.Y.Z.md`. När båda är ihopslagna till `main` byggs och publiceras `.deb`-filen.
 
 Licens: MIT.
