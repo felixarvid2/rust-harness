@@ -1,0 +1,23 @@
+[package]
+name = "sele"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Sele: a native AI agent harness for the Linux desktop"
+
+[dependencies]
+libc = "0.2"
+futures = "0.3"
+sele-core = { path = "../core" }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+
+# The same libcosmic as the COSMIC desktop in the LFS build (epoch 1.12.0).
+# Without the wgpu feature on purpose: the window is drawn by the CPU, starts
+# faster and never wakes a sleeping graphics card.
+[dependencies.libcosmic]
+git = "https://github.com/pop-os/libcosmic"
+rev = "be7937d5c2495d002311709d0e68c3f8f845265a"
+default-features = false
+features = ["dbus-config", "markdown", "tokio", "wayland", "winit", "x11"]

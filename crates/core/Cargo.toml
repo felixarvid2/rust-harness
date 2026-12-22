@@ -1,0 +1,25 @@
+[package]
+name = "sele-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "The engine of Sele: providers, the agent loop, tools, permissions and sessions"
+
+[dependencies]
+futures = "0.3"
+globset = "0.4"
+ignore = "0.4"
+libc = "0.2"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["http2", "rustls-tls-native-roots", "stream", "charset", "gzip"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+similar = "2"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake"] }
+toml = "0.9"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }
