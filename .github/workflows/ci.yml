@@ -25,5 +25,5 @@ jobs:
         run: cargo test --workspace --locked
       - name: Desktop files
         run: |
-          desktop-file-validate crates/app/data/se.sele.Sele.desktop
-          appstreamcli validate --no-net crates/app/data/se.sele.Sele.metainfo.xml
+          desktop-file-validate crates/app/data/io.github.felixarvid2.Loriner.desktop
+          appstreamcli validate --no-net crates/app/data/io.github.felixarvid2.Loriner.metainfo.xml

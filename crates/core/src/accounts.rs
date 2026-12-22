@@ -2,7 +2,7 @@
 //! Google (Antigravity).
 //!
 //! The makers let only their own programs use such accounts, so it is their
-//! programs that sign in, keep the tokens and speak with the models. Sele
+//! programs that sign in, keep the tokens and speak with the models. Loriner
 //! starts them, shows how it goes, and never sees a token.
 
 use std::{

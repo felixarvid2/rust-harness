@@ -8,7 +8,7 @@ use cosmic::{
     iced::task,
     widget::{markdown, text_editor},
 };
-use sele_core::{
+use loriner_core::{
     config::Config,
     engine::{self, Handle, Source},
     event::{Choice, Command, Event, Image},
@@ -116,6 +116,12 @@ impl Live {
         }
         self.follow = left < 48.0;
         false
+    }
+
+    /// Someone else has written more in it.
+    pub fn renew(&mut self, session: Session) {
+        self.session = session;
+        self.prepare();
     }
 
     pub fn earlier(&mut self) {
@@ -248,7 +254,7 @@ fn listen(id: String, turn: u64, events: UnboundedReceiver<Event>) -> Task<Messa
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sele_core::{engine::Choice as Model, permission::Mode};
+    use loriner_core::{engine::Choice as Model, permission::Mode};
 
     #[test]
     fn it_stays_at_the_end_until_someone_scrolls() {

@@ -1,32 +1,40 @@
-//! sele: an AI agent harness for the Linux desktop. Without arguments, or
+//! loriner: an AI agent harness for the Linux desktop. Without arguments, or
 //! with a folder, it opens the window; the rest is for the terminal (cli.rs).
 
+mod agents;
 mod app;
+mod background;
 mod chat;
 mod cli;
+mod cli_agents;
 mod composer;
 mod icons;
 mod live;
+mod notify;
 mod picker;
 mod settings;
 mod side;
 mod style;
 mod words;
 
-use sele_core::words::tr;
+use loriner_core::{config::Config, words::tr};
 
 /// The window's size when it opens.
 pub const SIZE: (f32, f32) = (1180.0, 800.0);
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // What is wrong with the file is told later, by those who need it.
+    loriner_core::words::speak(Config::load().map(|c| c.language).unwrap_or_default());
     if let Some(status) = cli::run(&args) {
         std::process::exit(status);
     }
-    let folder = args.first().map(|f| sele_core::paths::expand(f));
+    // From a notification: the window begins with this conversation.
+    let open = if args.first().is_some_and(|a| a == "--open") && args.len() == 2 { args.drain(..).nth(1) } else { None };
+    let folder = args.first().map(|f| loriner_core::paths::expand(f));
     let folder = folder.map(|f| f.canonicalize().unwrap_or(f));
     if let Some(f) = folder.as_ref().filter(|f| !f.is_dir()) {
-        eprintln!("sele: {}: {}", f.display(), tr("ingen sådan mapp (se sele --help)", "no such folder (see sele --help)"));
+        eprintln!("loriner: {}: {}", f.display(), tr("ingen sådan mapp (se loriner --help)", "no such folder (see loriner --help)"));
         std::process::exit(2);
     }
     let settings = cosmic::app::Settings::default()
@@ -38,8 +46,8 @@ fn main() {
         Some(name) => settings.default_icon_theme(name),
         None => settings,
     };
-    if let Err(e) = cosmic::app::run::<app::App>(settings, app::Flags { folder }) {
-        eprintln!("sele: {e}");
+    if let Err(e) = cosmic::app::run::<app::App>(settings, app::Flags { folder, open }) {
+        eprintln!("loriner: {e}");
         std::process::exit(1);
     }
 }

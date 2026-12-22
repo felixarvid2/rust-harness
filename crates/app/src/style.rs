@@ -15,7 +15,7 @@ use cosmic::{
     widget::{self, button, column, container, space, text},
 };
 
-use sele_core::accounts::Account;
+use loriner_core::accounts::Account;
 
 use crate::{
     app::Message,
@@ -183,6 +183,23 @@ pub fn tile<'a>(name: &str, size: f32) -> El<'a> {
                     .add_stop(1.0, from_hue(hue + 38.0, 0.4)),
             ))),
             border: Border { radius: (size * 0.28).into(), ..Default::default() },
+            ..Default::default()
+        }))
+        .into()
+}
+
+/// A standing agent: round and with eyes, unlike everything else.
+pub fn agent_face<'a>(name: &str, size: f32) -> El<'a> {
+    let hash = name.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+    let hue = ((hash ^ (hash >> 13)) % 360) as f32;
+    let eye = || container(space::horizontal().width(size * 0.11)).height(size * 0.22).width(size * 0.11).class(filled(|_| Color::WHITE, size * 0.055));
+    container(row![eye(), eye()].spacing(size * 0.17))
+        .center(size)
+        .class(theme::Container::custom(move |_| container::Style {
+            background: Some(Background::Gradient(Gradient::Linear(
+                gradient::Linear::new(Degrees(155.0)).add_stop(0.0, from_hue(hue, 0.6)).add_stop(1.0, from_hue(hue + 48.0, 0.4)),
+            ))),
+            border: Border { radius: (size * 0.5).into(), ..Default::default() },
             ..Default::default()
         }))
         .into()

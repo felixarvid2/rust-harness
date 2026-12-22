@@ -58,8 +58,10 @@ pub enum Verdict {
     Refuse(&'static str),
 }
 
-/// What the user has said yes to for the rest of the conversation.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// What the user has said yes to: for the rest of the conversation, or for as
+/// long as a standing agent lives.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub enum Rule {
     /// Reading in this folder.
     Folder(PathBuf),
@@ -70,7 +72,41 @@ pub enum Rule {
     /// Exactly this command.
     Exactly(String),
     Host(String),
+    /// Every page on the internet, but nothing on the computer's own network.
+    Web,
     Tool(String),
+}
+
+/// As it is saved: "run:git status".
+impl From<Rule> for String {
+    fn from(r: Rule) -> Self {
+        match r {
+            Rule::Folder(p) => format!("folder:{}", p.display()),
+            Rule::Edits => "edits".into(),
+            Rule::Command(c) => format!("run:{c}"),
+            Rule::Exactly(c) => format!("exactly:{c}"),
+            Rule::Host(h) => format!("host:{h}"),
+            Rule::Web => "web".into(),
+            Rule::Tool(t) => format!("tool:{t}"),
+        }
+    }
+}
+
+impl TryFrom<String> for Rule {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        Ok(match text.split_once(':') {
+            None if text == "edits" => Rule::Edits,
+            None if text == "web" => Rule::Web,
+            Some(("folder", p)) => Rule::Folder(p.into()),
+            Some(("run", c)) => Rule::Command(c.trim().into()),
+            Some(("exactly", c)) => Rule::Exactly(c.into()),
+            Some(("host", h)) => Rule::Host(h.into()),
+            Some(("tool", t)) => Rule::Tool(t.into()),
+            _ => return Err(format!("not a rule: {text}")),
+        })
+    }
 }
 
 impl Rule {
@@ -82,8 +118,15 @@ impl Rule {
             Rule::Command(c) => format!("{c} …"),
             Rule::Exactly(c) => c.clone(),
             Rule::Host(h) => h.clone(),
+            Rule::Web => crate::words::tr("alla sidor på internet", "every page on the internet").into(),
             Rule::Tool(t) => t.clone(),
         }
+    }
+}
+
+impl FromIterator<Rule> for Rules {
+    fn from_iter<I: IntoIterator<Item = Rule>>(all: I) -> Self {
+        Self(all.into_iter().collect())
     }
 }
 
@@ -116,10 +159,12 @@ impl Rules {
                     .filter(|f| f.components().count() > 2 && **f != crate::paths::home())
                     .map(|f| Rule::Folder(f.into()))
             }
-            Access::Write(p) if !within(p, cwd) || secret(p) || runs_later(p) => None,
+            Access::Write(p) if !within(p, cwd) || secret(p) || runs_later(p) || ours(p, cwd) => None,
             Access::Write(_) if mode == Mode::Edits => return Verdict::Allow,
             Access::Write(_) => Some(Rule::Edits),
+            Access::Run(c) if self.begins(c) => return Verdict::Allow,
             Access::Run(c) => command_rule(c),
+            Access::Web(h) if self.0.contains(&Rule::Web) && !crate::providers::is_near(h) => return Verdict::Allow,
             Access::Web(h) => Some(Rule::Host(h.clone())),
             Access::Other(_, true) => return Verdict::Allow,
             Access::Other(n, false) => Some(Rule::Tool(n.clone())),
@@ -128,6 +173,20 @@ impl Rules {
             Some(r) if self.0.contains(&r) => Verdict::Allow,
             r => Verdict::Ask(r),
         }
+    }
+
+    /// A plain command that begins with words that were said yes to.
+    fn begins(&self, command: &str) -> bool {
+        // `git log --output=FILE` writes over the file.
+        if !plain(command) || command.contains("--output") {
+            return false;
+        }
+        let command: Vec<&str> = command.split_whitespace().collect();
+        self.0.iter().any(|r| {
+            let Rule::Command(c) = r else { return false };
+            let mut words = c.split_whitespace().peekable();
+            words.peek().is_some() && command.starts_with(&words.collect::<Vec<_>>())
+        })
     }
 }
 
@@ -188,15 +247,28 @@ fn runs_later(p: &Path) -> bool {
         || p.file_name().is_some_and(|n| n == ".envrc")
 }
 
+/// Our own settings, keys and agents: to change them is to change what may be
+/// done. An agent's own folder lies among them and is free.
+fn ours(p: &Path, cwd: &Path) -> bool {
+    [crate::paths::config(), crate::paths::data()].iter().any(|d| within(p, d) && !within(cwd, d))
+}
+
+/// One command, that does not chain, redirect or expand.
+fn plain(command: &str) -> bool {
+    !command.contains([
+        '|', '&', ';', '<', '>', '$', '`', '(', ')', '{', '}', '*', '?', '[', '~', '\\', '"', '\'', '#', '!', '\n',
+    ])
+}
+
 /// "Always" for a command: its first word or two, for a plain command. One
-/// that chains, redirects or expands is only itself.
-fn command_rule(command: &str) -> Option<Rule> {
+/// that is not is only itself.
+pub fn command_rule(command: &str) -> Option<Rule> {
     let command = command.trim();
     if command.is_empty() || command.len() > 200 || command.contains('\n') {
         return None;
     }
     let exactly = Some(Rule::Exactly(command.into()));
-    if command.contains(['|', '&', ';', '<', '>', '$', '`', '(', ')', '{', '}', '*', '?', '[', '~', '\\', '"', '\'', '#', '!']) {
+    if !plain(command) {
         return exactly;
     }
     let words: Vec<&str> = command.split_whitespace().collect();
@@ -266,6 +338,39 @@ mod tests {
         for no in ["cargo test; rm -rf ~", "cargo test $(id)", "cargo test\nid", "cargo publish", "cargo test > /etc/x", "A=1 cargo test", "cargo tests"] {
             assert!(!ok(no), "{no}");
         }
+    }
+
+    #[test]
+    fn rules_are_saved_as_words() {
+        for (text, r) in [
+            ("web", Rule::Web),
+            ("edits", Rule::Edits),
+            ("run:df -h", Rule::Command("df -h".into())),
+            ("exactly:a: b", Rule::Exactly("a: b".into())),
+            ("folder:/x/y", Rule::Folder("/x/y".into())),
+        ] {
+            assert_eq!(Rule::try_from(text.to_string()), Ok(r.clone()));
+            assert_eq!(String::from(r), text);
+        }
+        assert!(Rule::try_from("sudo".to_string()).is_err());
+        let rules: Rules = [Rule::Web, Rule::Command("df -h".into()), Rule::Command(" ".into())].into_iter().collect();
+        let ok = |a: Access| rules.judge(Mode::Ask, &cwd(), &a) == Verdict::Allow;
+        assert!(ok(Access::Run("df -h /home".into())) && ok(Access::Web("example.com".into())));
+        for no in ["df", "df -h --output=x", "df -hx", "df -h; id", "df -h > x", "ls"] {
+            assert!(!ok(Access::Run(no.into())), "{no}");
+        }
+        assert!(!ok(Access::Web("192.168.1.1".into())) && !ok(Access::Web("localhost".into())));
+    }
+
+    #[test]
+    fn nobody_widens_their_own_rights() {
+        let (home, data) = (crate::paths::home(), crate::paths::data());
+        let judge = |cwd: &Path, p: PathBuf| Rules::default().judge(Mode::Edits, cwd, &Access::Write(p));
+        assert_eq!(judge(&home, data.join("agents/a/agent.toml")), Verdict::Ask(None));
+        assert_eq!(judge(&home, crate::paths::config().join("config.toml")), Verdict::Ask(None));
+        let own = data.join("agents/a/files");
+        assert_eq!(judge(&own, own.join("x")), Verdict::Allow);
+        assert_eq!(judge(&own, data.join("agents/a/agent.toml")), Verdict::Ask(None));
     }
 
     #[test]

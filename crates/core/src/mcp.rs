@@ -129,7 +129,7 @@ async fn begin(name: &str, c: &McpServer, looks: bool, cwd: &Path) -> Result<Ser
         }
     });
     let soon = Duration::from_secs(30);
-    let info = json!({"name": "sele", "version": env!("CARGO_PKG_VERSION")});
+    let info = json!({"name": "loriner", "version": env!("CARGO_PKG_VERSION")});
     peer.ask_soon("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": info}), soon).await?;
     peer.tell("notifications/initialized", json!({}));
     let mut tools = Vec::new();

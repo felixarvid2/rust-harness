@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::wire::Msg;
+use crate::{permission::Rule, wire::Msg};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -74,6 +74,8 @@ pub struct Ask {
     pub diff: Option<String>,
     /// What "always" would mean, when it can be chosen.
     pub always: Option<String>,
+    /// The same as a rule that can be saved, when it is one of ours.
+    pub rule: Option<Rule>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -17,7 +17,7 @@ use cosmic::{
     },
     widget::{self, text_editor, toaster::{Toast, Toasts}},
 };
-use sele_core::{
+use loriner_core::{
     choose,
     config::{Config, KeyFrom, Keys},
     engine::{self, Choice, Source},
@@ -33,6 +33,7 @@ use sele_core::{
 };
 
 use crate::{
+    agents::{self, Agents},
     chat, composer,
     icons::Icon,
     live::Live,
@@ -41,7 +42,7 @@ use crate::{
     side, style,
 };
 
-pub const APP_ID: &str = "se.sele.Sele";
+pub const APP_ID: &str = "io.github.felixarvid2.Loriner";
 /// Below this the list of conversations has the window to itself.
 const NARROW: f32 = 820.0;
 /// From here there is room for the plan and the files beside the conversation.
@@ -119,6 +120,7 @@ pub enum Message {
     ClearProblem,
     Settings(settings::Message),
     ShowSettings(Option<Tab>),
+    Agents(agents::Message),
     None,
 }
 
@@ -147,6 +149,7 @@ pub struct App {
     pub problem: Option<String>,
     pub settings: Settings,
     pub tab: Option<Tab>,
+    pub agents: Agents,
     /// None: as there is room.
     side: Option<bool>,
     panel: Option<bool>,
@@ -191,7 +194,7 @@ impl App {
     /// The plan and the changed files, when there are any.
     pub fn panel_shown(&self) -> bool {
         let any = !self.now.session.transcript.plan.is_empty() || !self.now.session.changes.is_empty();
-        self.tab.is_none() && !self.narrow() && self.panel.unwrap_or(self.width >= WIDE) && any
+        self.tab.is_none() && self.agents.page.is_none() && !self.narrow() && self.panel.unwrap_or(self.width >= WIDE) && any
     }
 
     pub fn toast(&mut self, text: impl Into<String>) -> Task<Message> {
@@ -217,7 +220,7 @@ impl App {
     pub fn usable(&self, p: &Provider) -> bool {
         match self.keys.source(p) {
             KeyFrom::Saved | KeyFrom::Environment => true,
-            KeyFrom::Local => p.id == sele_core::providers::LOCAL || self.config.providers.contains_key(&p.id),
+            KeyFrom::Local => p.id == loriner_core::providers::LOCAL || self.config.providers.contains_key(&p.id),
             KeyFrom::Missing => p.custom,
         }
     }
@@ -246,7 +249,7 @@ impl App {
         };
     }
 
-    fn end(&self) -> Task<Message> {
+    pub fn end(&self) -> Task<Message> {
         cosmic::iced::widget::operation::snap_to_end(chat_id())
     }
 
@@ -261,7 +264,7 @@ impl App {
         }
     }
 
-    fn show(&mut self, live: Live) -> Task<Message> {
+    pub fn show(&mut self, live: Live) -> Task<Message> {
         let mut old = std::mem::replace(&mut self.now, live);
         old.rest();
         if !old.session.is_empty() || !old.editor.is_empty() {
@@ -271,27 +274,40 @@ impl App {
         self.now.follow = true;
         self.menu = None;
         self.tab = None;
+        self.agents.page = None;
         self.deleting = None;
         self.problem = None;
         if self.narrow() {
             self.side = None;
         }
+        self.seen_news();
         self.look_up();
         let title = self.now.session.meta.title.clone();
-        let title = if title.is_empty() { "Sele".into() } else { format!("{title} – Sele") };
+        let title = if title.is_empty() { "Loriner".into() } else { format!("{title} – Loriner") };
         let window = self.name_window(title);
         Task::batch([window, self.end(), self.focus()])
     }
 
-    fn new_chat(&mut self, folder: Option<PathBuf>) -> Task<Message> {
+    pub fn new_chat(&mut self, folder: Option<PathBuf>) -> Task<Message> {
         // One that nothing has been said in is as good as new.
-        let folder = folder.unwrap_or_else(|| self.now.session.meta.cwd.clone());
+        let folder = folder.unwrap_or_else(|| match self.now.session.meta.agent {
+            // An agent's folder is its own.
+            Some(_) => self.config.folders.iter().find(|f| f.is_dir()).cloned().unwrap_or_else(paths::home),
+            None => self.now.session.meta.cwd.clone(),
+        });
         let choice = self.config.choice.clone().unwrap_or_else(|| self.choice().clone());
         self.show(Live::new(Session::new(folder, choice, self.config.mode)))
     }
 
-    fn list(&mut self) {
-        self.metas = session::list();
+    /// Those with the standing agents are on their own pages.
+    pub fn list(&mut self) {
+        let all = session::list();
+        self.agents.read(&all);
+        self.metas = all.into_iter().filter(|m| m.agent.is_none()).collect();
+    }
+
+    pub fn close_side(&mut self) {
+        self.side = None;
     }
 
     fn send(&mut self, text: String) -> Task<Message> {
@@ -317,10 +333,12 @@ impl App {
             }
         };
         self.now.editor = text_editor::Content::new();
-        self.config.worked_in(self.now.session.meta.cwd.clone());
-        self.save_config();
+        if self.now.session.meta.agent.is_none() {
+            self.config.worked_in(self.now.session.meta.cwd.clone());
+            self.save_config();
+        }
         self.list();
-        let title = if first { self.name_window(format!("{} – Sele", self.now.session.meta.title)) } else { Task::none() };
+        let title = if first { self.name_window(format!("{} – Loriner", self.now.session.meta.title)) } else { Task::none() };
         Task::batch([task, title, self.end()])
     }
 
@@ -354,12 +372,13 @@ impl App {
 
     // --- models ---------------------------------------------------------------
 
-    fn update_picker(&mut self, open: bool) -> Task<Message> {
+    pub fn update_picker(&mut self, open: bool) -> Task<Message> {
         self.picker = open;
         self.menu = None;
         self.search.clear();
         self.more.clear();
         if !open {
+            self.agents.choosing = None;
             return self.focus();
         }
         let mut tasks = vec![widget::text_input::focus(search_id()), self.settings.look(false).map(Message::Settings)];
@@ -398,10 +417,16 @@ impl App {
     }
 
     pub fn choose(&mut self, mut c: Choice) -> Task<Message> {
+        if let Some(id) = self.agents.choosing.take() {
+            agents::chose(self, &id, c);
+            return self.update_picker(false);
+        }
         c.effort = self.choice().effort;
         self.now.session.meta.choice = c.clone();
-        self.config.chose(c);
-        self.save_config();
+        if self.now.session.meta.agent.is_none() {
+            self.config.chose(c);
+            self.save_config();
+        }
         if let Err(e) = self.now.session.save_meta() {
             self.problem = Some(e);
         }
@@ -448,7 +473,7 @@ impl App {
             }
             Message::Again => {
                 let last = self.now.session.transcript.entries.iter().rev().find_map(|e| match e {
-                    sele_core::transcript::Entry::User { text, .. } => Some(text.clone()),
+                    loriner_core::transcript::Entry::User { text, .. } => Some(text.clone()),
                     _ => None,
                 });
                 if let Some(text) = last {
@@ -524,6 +549,7 @@ impl App {
             Message::Open(id) => {
                 if self.now.id() == id {
                     self.tab = None;
+                    self.agents.page = None;
                     if self.narrow() {
                         self.side = None;
                     }
@@ -584,8 +610,10 @@ impl App {
             Message::Mode(m) => {
                 self.menu = None;
                 self.now.session.meta.mode = m;
-                self.config.mode = m;
-                self.save_config();
+                if self.now.session.meta.agent.is_none() {
+                    self.config.mode = m;
+                    self.save_config();
+                }
                 let _ = self.now.session.save_meta();
                 return self.focus();
             }
@@ -593,8 +621,10 @@ impl App {
                 self.menu = None;
                 self.now.session.meta.choice.effort = e;
                 let c = self.choice().clone();
-                self.config.chose(c);
-                self.save_config();
+                if self.now.session.meta.agent.is_none() {
+                    self.config.chose(c);
+                    self.save_config();
+                }
                 let _ = self.now.session.save_meta();
                 return self.focus();
             }
@@ -668,7 +698,7 @@ impl App {
                 let told = self.toast(tr("Kopierat.", "Copied."));
                 return Task::batch([cosmic::iced::clipboard::write(text), told]);
             }
-            Message::Link(url) => sele_core::accounts::open(&url),
+            Message::Link(url) => loriner_core::accounts::open(&url),
             Message::Escape => {
                 if self.picker {
                     return self.update_picker(false);
@@ -676,7 +706,7 @@ impl App {
                 if self.menu.take().is_some() || self.deleting.take().is_some() {
                     return self.focus();
                 }
-                if self.tab.take().is_some() {
+                if self.tab.take().is_some() || self.agents.page.take().is_some() {
                     return self.focus();
                 }
                 if self.now.busy() {
@@ -700,6 +730,7 @@ impl App {
                 return self.focus();
             }
             Message::Settings(m) => return self.update_settings(m),
+            Message::Agents(m) => return self.update_agents(m),
         }
         Task::none()
     }
@@ -718,7 +749,7 @@ fn name(p: &std::path::Path) -> String {
 }
 
 /// The desktop's own window for choosing files or a folder.
-async fn pick(title: &str, folder: bool) -> Result<Vec<PathBuf>, String> {
+pub async fn pick(title: &str, folder: bool) -> Result<Vec<PathBuf>, String> {
     use cosmic::dialog::file_chooser::{Error, FileFilter, open::Dialog};
     let dialog = Dialog::new().title(title);
     let urls = if folder {
@@ -755,6 +786,8 @@ impl TryFrom<(Vec<u8>, String)> for Pasted {
 /// What the app was started with.
 pub struct Flags {
     pub folder: Option<PathBuf>,
+    /// A conversation to begin with.
+    pub open: Option<String>,
 }
 
 impl cosmic::Application for App {
@@ -792,7 +825,7 @@ impl cosmic::Application for App {
             config,
             config_broken: config_error.is_some(),
             keys,
-            metas: session::list(),
+            metas: Vec::new(),
             now,
             others: HashMap::new(),
             model: None,
@@ -806,13 +839,18 @@ impl cosmic::Application for App {
             deleting: None,
             problem: config_error.or(keys_error),
             tab: None,
+            agents: Agents::new(),
             side: None,
             panel: None,
             width: crate::SIZE.0,
             toasts: Toasts::new(Message::CloseToast),
         };
         app.look_up();
-        let mut tasks = vec![app.name_window("Sele".into())];
+        app.list();
+        let mut tasks = vec![app.name_window("Loriner".into()), agents::keep_going()];
+        if let Some(id) = flags.open {
+            tasks.push(app.update_all(Message::Open(id)));
+        }
         if !app.ready() {
             tasks.push(cosmic::task::future(first(app.config.clone(), app.keys.clone())));
             tasks.push(app.settings.look(false).map(Message::Settings));
@@ -834,7 +872,7 @@ impl cosmic::Application for App {
 
     fn header_end(&self) -> Vec<Element<'_, Message>> {
         let any = !self.now.session.transcript.plan.is_empty() || !self.now.session.changes.is_empty();
-        if any && self.tab.is_none() && !self.narrow() {
+        if any && self.tab.is_none() && self.agents.page.is_none() && !self.narrow() {
             let look = if self.panel_shown() { style::CHOSEN } else { style::QUIET };
             vec![style::sign(Icon::Panel, tr("Planen och filerna", "The plan and the files"), look, Message::Panel)]
         } else {
@@ -847,9 +885,10 @@ impl cosmic::Application for App {
     }
 
     fn view(&self) -> Element<'_, Message> {
-        let main = match self.tab {
-            Some(tab) => settings::view(self, tab),
-            None => composer::with(self, chat::view(self)),
+        let main = match (self.tab, &self.agents.page) {
+            (Some(tab), _) => settings::view(self, tab),
+            (None, Some(page)) => agents::view(self, page),
+            (None, None) => composer::with(self, chat::view(self)),
         };
         widget::toaster(&self.toasts, side::around(self, main))
     }
@@ -873,6 +912,7 @@ impl cosmic::Application for App {
             }
             _ => None,
         })];
+        all.push(agents::watch());
         // Before that there is nothing to put the cursor in.
         all.push(cosmic::iced::window::open_events().map(|_| Message::Opened));
         if self.now.busy() {

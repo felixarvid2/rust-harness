@@ -12,6 +12,7 @@ use tokio::{process::Command, sync::mpsc};
 
 use crate::{
     accounts::{self, Account},
+    bots,
     engine::{Out, Prompt},
     event::{Ask, Choice, Event, Kind, Step, StepStatus, Tool, Usage},
     models::Model,
@@ -40,7 +41,7 @@ pub async fn connect() -> Result<(Peer, mpsc::UnboundedReceiver<Said>), String> 
     let mut c = Command::new(accounts::program(Account::Codex)?);
     c.arg("app-server").current_dir(crate::paths::home());
     let (peer, heard) = rpc::start(c)?;
-    let info = json!({"name": "sele", "title": "Sele", "version": env!("CARGO_PKG_VERSION")});
+    let info = json!({"name": "loriner", "title": "Loriner", "version": env!("CARGO_PKG_VERSION")});
     peer.ask_soon("initialize", json!({"clientInfo": info}), SOON).await.map_err(|e| format!("codex: {e}"))?;
     peer.tell("initialized", json!({}));
     Ok((peer, heard))
@@ -74,6 +75,11 @@ impl Codex {
         let mut params = json!({"cwd": p.cwd, "approvalPolicy": policy(p.mode).0});
         if !p.choice.model.is_empty() {
             params["model"] = json!(p.choice.model);
+        }
+        if let Some((command, args)) = p.work.as_ref().and_then(bots::serve::command) {
+            // Its own tools: they only touch its own files, so they are not asked about.
+            params["config"] = json!({format!("mcp_servers.{}", bots::serve::NAME): {
+                "command": command, "args": args, "default_tools_approval_mode": "approve"}});
         }
         let mut started = None;
         if let Some(n) = &p.native {
@@ -355,7 +361,7 @@ fn question(method: &str, p: &Value) -> Option<Ask> {
         }
         _ => return None,
     };
-    Some(Ask { id, tool, detail, diff: None, always: Some(tr("det här samtalet", "this conversation").into()) })
+    Some(Ask { id, tool, detail, diff: None, always: Some(tr("det här samtalet", "this conversation").into()), rule: None })
 }
 
 pub async fn models() -> Result<Vec<Model>, String> {

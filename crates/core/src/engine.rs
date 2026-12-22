@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
-    acp, agent, claude, codex,
+    acp, agent,
+    bots::Work,
+    claude, codex,
     config::McpServer,
     event::{self, Ask, Command, Event, Image},
     models::Model,
@@ -95,15 +97,17 @@ pub struct Prompt {
     pub mcp: BTreeMap<String, McpServer>,
     /// The system's own tools, which only look.
     pub looking: BTreeMap<String, McpServer>,
+    /// The standing agent that this is done for.
+    pub work: Option<Work>,
 }
 
 impl Prompt {
     /// What the user wrote, with what was missed before it.
     pub fn whole(&self) -> String {
-        match &self.missed {
-            Some(m) => format!("{m}\n\n{}", self.text),
-            None => self.text.clone(),
-        }
+        // Our own agent has it in its system prompt, the others hear it first.
+        let brief = self.work.as_ref().filter(|_| self.choice.is_agent() && self.native.is_none());
+        let before = brief.map(|w| format!("<standing_agent>\n{}\n</standing_agent>", w.brief));
+        before.iter().chain(&self.missed).chain([&self.text]).map(String::as_str).collect::<Vec<_>>().join("\n\n")
     }
 }
 

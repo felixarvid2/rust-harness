@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const NAME: &str = "sele";
+const NAME: &str = "loriner";
 
 pub fn home() -> PathBuf {
     env::var_os("HOME").map_or_else(|| "/".into(), PathBuf::from)

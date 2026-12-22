@@ -7,7 +7,7 @@ use cosmic::{
     iced::{Alignment, Background, Border, Length, widget::row},
     widget::{button, column, container, scrollable, space, text},
 };
-use sele_core::{
+use loriner_core::{
     event::StepStatus,
     paths,
     session::{self, Meta},
@@ -15,6 +15,7 @@ use sele_core::{
 };
 
 use crate::{
+    agents,
     app::{App, Message},
     icons::{Icon, colored, icon},
     settings::Tab,
@@ -84,7 +85,7 @@ pub fn by_folder(metas: &[Meta]) -> Vec<(&Path, Vec<&Meta>)> {
 }
 
 fn conversations(a: &App) -> El<'_> {
-    let mut list = column![].spacing(2).padding([0, 10, 10, 10]);
+    let mut list = column![agents::beside(a), space::vertical().height(6)].spacing(2).padding([0, 10, 10, 10]);
     if a.metas.is_empty() {
         list = list.push(
             container(soft(tr("Samtalen samlas här, mapp för mapp.", "Conversations gather here, folder by folder."))).padding([8, 10]),
@@ -110,7 +111,7 @@ fn conversations(a: &App) -> El<'_> {
     }
     let foot = column![line(Icon::Sliders, tr("Inställningar", "Settings"), false, Message::ShowSettings(Some(Tab::Accounts)))].padding([6, 10, 10, 10]);
     column![
-        container(line(Icon::Plus, tr("Nytt samtal", "New conversation"), a.now.session.is_empty(), Message::New(None))).padding([0, 10, 4, 10]),
+        container(line(Icon::Plus, tr("Nytt samtal", "New conversation"), a.agents.page.is_none() && a.now.session.is_empty() && a.now.session.meta.agent.is_none(), Message::New(None))).padding([0, 10, 4, 10]),
         scrollable(list).height(Length::Fill).width(Length::Fill),
         foot,
     ]
@@ -132,8 +133,8 @@ fn conversation<'a>(a: &'a App, m: &'a Meta) -> El<'a> {
         .padding([3, 4, 3, 10])
         .into();
     }
-    let here = a.now.id() == m.id;
-    let live = if here { Some(&a.now) } else { a.others.get(&m.id) };
+    let here = a.agents.page.is_none() && a.now.id() == m.id;
+    let live = if a.now.id() == m.id { Some(&a.now) } else { a.others.get(&m.id) };
     let mut inside = row![one(text::body(m.title.as_str())).width(Length::Fill)].spacing(8).align_y(Alignment::Center);
     inside = match live {
         Some(l) if !l.session.transcript.asks.is_empty() => inside.push(dot(8.0, warn)),
@@ -191,7 +192,7 @@ fn panel(a: &App) -> El<'_> {
     if !files.is_empty() {
         let mut list = column![title(Icon::File, tr("Ändrade filer", "Changed files"), files.len().to_string())].spacing(4);
         for f in files {
-            let (plus, minus) = count_lines(&sele_core::tools::diff(&f));
+            let (plus, minus) = count_lines(&loriner_core::tools::diff(&f));
             let path = Path::new(&f.path);
             let shown = path.strip_prefix(&a.now.session.meta.cwd).map_or_else(|_| paths::short(path), |p| p.display().to_string());
             let undo = (!a.now.busy()).then(|| Message::PutBack(f.path.clone()));
@@ -224,7 +225,7 @@ pub fn count_lines(diff: &str) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sele_core::{engine::Choice, permission::Mode, session::Session};
+    use loriner_core::{engine::Choice, permission::Mode, session::Session};
 
     #[test]
     fn folders_come_in_the_order_they_were_used() {

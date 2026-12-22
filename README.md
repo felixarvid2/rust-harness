@@ -1,109 +1,143 @@
-# Sele
+# Loriner
 
-En AI-agent för Linux, skriven i Rust, med en egen app. Du väljer en mapp och en modell; agenten läser, skriver och kör kommandon där, och frågar innan något ändras.
+**English** · [Svenska](README.sv.md)
 
-![Ett samtal där agenten har ändrat en fil och ber om lov att köra testerna](docs/sele.png)
+An AI agent for Linux, written in Rust, with an app of its own. You choose a folder and a model; the agent reads, writes and runs commands there, and asks before anything is changed. You can also have standing agents, with tasks and times of their own, that work while you do other things.
 
-*Bilden är tagen med en låtsasmodell; ändringen och kommandot är riktiga.*
+*A loriner is the smith who makes the metal parts of a harness.*
 
-- **Logga in i webbläsaren** med ditt konto hos Claude, ChatGPT (Codex) eller Google (Antigravity).
-- **API-nyckel** till DeepSeek, OpenCode, OpenScale, OpenRouter, Anthropic, OpenAI, Gemini, Grok, Mistral, Kimi, GLM, Qwen, MiniMax, Groq med flera, eller en egen adress som talar OpenAI:s, Anthropics eller Geminis protokoll.
-- **Modeller på din egen dator**: Ollama, LM Studio, llama-server.
-- **Systemagenten och den lokala modellen** i [LFS-bygget](https://github.com/felixarvid2/LFS), när appen körs där.
-- Plan, ändrade filer med ångra, MCP-servrar, bilder, tankenivå och flera samtal samtidigt.
-- Samma motor i terminalen: `sele run "…"`.
+![A conversation where the agent has changed a file and asks to run the tests](docs/loriner.png)
 
-## Installera
+![An agent's page, with what it has done and a question that waits for an answer](docs/agents.png)
 
-Rust 1.93 eller senare och `libxkbcommon` behövs.
+*The pictures were taken with a pretend model; the change and the commands are real.*
+
+- **Sign in in the browser** with your Claude, ChatGPT (Codex) or Google (Antigravity) account.
+- **API keys** for DeepSeek, OpenCode, OpenScale, OpenRouter, Anthropic, OpenAI, Gemini, Grok, Mistral, Kimi, GLM, Qwen, MiniMax, Groq and more, or an address of your own that speaks the OpenAI, Anthropic or Gemini protocol.
+- **Models on your own computer**: Ollama, LM Studio, llama-server.
+- **Standing agents** with a name, instructions, a memory, skills and routines.
+- **The system agent and the local model** of the [LFS build](https://github.com/felixarvid2/LFS), when the app runs there.
+- A plan, changed files with undo, MCP servers, pictures, effort, and several conversations at a time.
+- The same engine in the terminal: `loriner run "…"`.
+- In English and Swedish. The language follows the computer, and can be changed under *Settings → General*.
+
+## Install
+
+Rust 1.93 or later and `libxkbcommon` are needed.
 
 ```bash
 cargo build --release --locked
 ```
 
 ```bash
-sudo install -Dm755 target/release/sele /usr/local/bin/sele
-sudo install -Dm644 crates/app/data/se.sele.Sele.desktop -t /usr/local/share/applications
-sudo install -Dm644 crates/app/data/se.sele.Sele.metainfo.xml -t /usr/local/share/metainfo
-sudo install -Dm644 crates/app/data/se.sele.Sele.svg -t /usr/local/share/icons/hicolor/scalable/apps
+sudo install -Dm755 target/release/loriner /usr/local/bin/loriner
+sudo install -Dm644 crates/app/data/io.github.felixarvid2.Loriner.desktop -t /usr/local/share/applications
+sudo install -Dm644 crates/app/data/io.github.felixarvid2.Loriner.metainfo.xml -t /usr/local/share/metainfo
+sudo install -Dm644 crates/app/data/io.github.felixarvid2.Loriner.svg -t /usr/local/share/icons/hicolor/scalable/apps
 ```
 
-I LFS-bygget: `sudo lpkg install sele`.
+In the LFS build: `sudo lpkg install loriner`.
 
-Appen använder COSMIC:s verktygslåda och följer skrivbordets tema. Den går under Wayland och X11 (där behövs `libxkbcommon-x11`). Fönstret ritas av processorn, så grafikkortet får sova.
+The app uses COSMIC's toolkit and follows the desktop's theme. It runs under Wayland and X11 (which needs `libxkbcommon-x11`). The window is drawn by the processor, so the graphics card can sleep.
 
-## Konton
+## Accounts
 
-| Konto | Inloggning | Program som gör den |
+| Account | Sign in with | The program that does it |
 |---|---|---|
-| Claude | Pro, Max, Team eller Enterprise | [`claude`](https://code.claude.com/docs) |
-| ChatGPT | ditt ChatGPT-konto | [`codex`](https://developers.openai.com/codex) |
-| Google | ditt Google-konto | [`agy`](https://antigravity.google) (Antigravity) |
+| Claude | Pro, Max, Team or Enterprise | [`claude`](https://code.claude.com/docs) |
+| ChatGPT | your ChatGPT account | [`codex`](https://developers.openai.com/codex) |
+| Google | your Google account | [`agy`](https://antigravity.google) (Antigravity) |
 
-Inloggningen görs av tillverkarens eget, oförändrade program, som också svarar i samtalet. Sele startar programmet, öppnar sidan i webbläsaren och ritar det som sägs. Det är med avsikt: tillverkarna tillåter inte att andra appar använder kontonas inloggning direkt. Saknas programmet finns en knapp som visar och kör tillverkarens installationskommando.
+Signing in is done by the maker's own, unchanged program, which also answers in the conversation. Loriner starts the program, opens the page in the browser and draws what is said. This is on purpose: the makers do not allow other apps to use the accounts' sign-in directly. If the program is missing, a button shows and runs the maker's install command.
 
-Med en API-nyckel behövs inget av programmen; då sköter Sele allt själv.
+With an API key none of the programs are needed; Loriner then does everything itself.
 
-## Vad agenten får göra
+## What the agent may do
 
-| Läge | |
+| Mode | |
 |---|---|
-| Fråga först | frågar innan något ändras eller körs |
-| Ändra filer | ändrar i mappen, frågar om kommandon |
-| Helt själv | gör allt utan att fråga |
-| Planera | läser och planerar, ändrar inget |
+| Ask first | asks before anything is changed or run |
+| Edit files | edits in the folder, asks about commands |
+| On its own | does everything without asking |
+| Plan | reads and plans, changes nothing |
 
-Kommandon körs som du, utan sandlåda. Läs vad som står i frågan innan du svarar, och använd *Helt själv* bara där det inte gör något om det blir fel.
+Commands run as you, without a sandbox. Read what the question says before you answer, and use *On its own* only where a mistake does no harm.
 
-## I LFS-bygget
+## Standing agents
 
-Finns `/etc/ai/agent.toml` visas *Datorns egen AI* i inställningarna:
+Under *Agents* in the list you make one from a template – one that reads the news, one that keeps an eye on the computer, one that builds and tests a project, one that follows a subject – or from nothing. Each has:
 
-- **Systemagenten**: goose, med sina egna verktyg och sina egna frågor via polkit. Sele talar med den över ACP, som panelens applet gör.
-- **Den lokala modellen**: llama-server, på porten i `[local]`. Den startas med `sudo ai-local on`.
-- **Låt alla modeller titta på systemet**: byggets MCP-servrar för tjänster, paket, nätverk och hårdvara, bara för att läsa. Av från början, eftersom det som läses skickas till leverantören du har valt.
+- **Routines**: "daily 07:00", "weekdays 8:30", "every 30m", a date, or cron. It can also wake by itself to see what is useful to do.
+- **A memory** of at most 6000 characters, which it keeps itself and reads every time. You can read and change it.
+- **Skills**: what it has learnt to do, as `SKILL.md` files. Your own, for every agent, go in `~/.config/loriner/skills/NAME/SKILL.md`.
+- **A folder**, a model and permissions of its own.
 
-## Terminalen
+Every waking is a new conversation, which you can open and go on with. If it has nothing to tell, it is silent. Otherwise you get a notification. If it wants to do something that it may not, it asks, in the window and in the notification, and waits for you for up to twelve hours. *Always allow* is saved as a rule that you can take away again.
+
+This keeps them in check: at most 24 times a day, 30 minutes each time, and if you like an amount of money a day; three failures in a row pause the agent; messages between agents are off to begin with, and go through at most four; and changes to Loriner's own settings, theirs or another agent's, always need your yes unless you have chosen *On its own*. Nobody watches while they work, and what they read on the net may try to fool them. So let them ask, and give them only what they need.
+
+They work for as long as the window is open. *Work also when the window is closed* starts a small service in your own systemd. In the terminal:
 
 ```bash
-sele key deepseek
+loriner agents new keeper
 ```
 
 ```bash
-sele run -m deepseek/deepseek-v4-pro "Vad gör projektet?"
+loriner agents run system-keeper "Why does the computer start slowly?"
 ```
 
-`sele --help` visar resten. Svar på frågor om lov ges i terminalen; utan terminal nekas de, om inte `--mode` säger annat.
+`loriner agents help` shows the rest. `loriner agents tell` is for scripts, when something other than the clock is to wake an agent.
 
-## Kortkommandon
+## In the LFS build
+
+Where `/etc/ai/agent.toml` exists, *The computer's own AI* is in the settings:
+
+- **The system agent**: goose, with its own tools and its own questions through polkit. Loriner talks to it over ACP, as the applet in the panel does.
+- **The local model**: llama-server, on the port in `[local]`. It is started with `sudo ai-local on`.
+- **Let every model look at the system**: the build's MCP servers for services, packages, network and hardware, for reading only. Off to begin with, since what is read is sent to the provider you have chosen.
+
+## The terminal
+
+```bash
+loriner key deepseek
+```
+
+```bash
+loriner run -m deepseek/deepseek-v4-pro "What does the project do?"
+```
+
+`loriner --help` shows the rest. Questions about permission are answered in the terminal; without one they are denied, unless `--mode` says otherwise.
+
+## Shortcuts
 
 | | |
 |---|---|
-| Enter / Skift+Enter | skicka / ny rad |
-| Ctrl N | nytt samtal |
-| Ctrl K | byt modell |
-| Ctrl B | samtalslistan |
-| Ctrl , | inställningar |
-| Ctrl Y / Ctrl D | tillåt / neka |
-| Ctrl V | klistra in text eller bild |
-| Esc | stäng, eller avbryt agenten |
+| Enter / Shift+Enter | send / new line |
+| Ctrl N | new conversation |
+| Ctrl K | change the model |
+| Ctrl B | the list of conversations |
+| Ctrl , | settings |
+| Ctrl Y / Ctrl D | allow / deny |
+| Ctrl V | paste text or a picture |
+| Esc | close, or stop the agent |
 
-## Filer
+## Files
 
 | | |
 |---|---|
-| `~/.config/sele/config.toml` | inställningar, egna leverantörer, MCP-servrar |
-| `~/.local/share/sele/keys.json` | API-nycklarna, i klartext men läsbara bara för dig |
-| `~/.local/share/sele/sessions/` | samtalen |
+| `~/.config/loriner/config.toml` | settings, providers of your own, MCP servers |
+| `~/.local/share/loriner/keys.json` | the API keys, in plain text but readable only by you |
+| `~/.local/share/loriner/sessions/` | the conversations |
+| `~/.local/share/loriner/agents/` | the agents: `agent.toml`, `memory.md`, `skills/` and `files/` for each |
 
-Nycklar läses också ur miljön (`DEEPSEEK_API_KEY` och så vidare). `AGENTS.md` eller `CLAUDE.md` i mappen följer med som instruktioner.
+Keys are also read from the environment (`DEEPSEEK_API_KEY` and so on). An `AGENTS.md` or `CLAUDE.md` in the folder goes along as instructions.
 
-## Koden
+## The code
 
-`crates/core` är motorn utan fönster: leverantörer, protokoll, agentloop, verktyg och de andra programmens protokoll. `crates/app` är fönstret och kommandoraden. `tools/fake_llm.py` är en låtsasmodell att prova mot, utan nät och utan kostnad.
+`crates/core` is the engine without a window: providers, protocols, the agent loop, tools, the other programs' protocols and the standing agents (`bots`). `crates/app` is the window and the command line. `tools/fake_llm.py` is a pretend model to try things with, without a network and without cost.
 
 ```bash
 cargo test --workspace
 ```
 
-Licens: MIT.
+Licence: MIT.

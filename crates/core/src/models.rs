@@ -1,5 +1,5 @@
 //! Which models a provider has. Asked for with the user's key, and kept for a
-//! day (~/.cache/sele/models).
+//! day (~/.cache/loriner/models).
 
 use std::{
     collections::HashMap,

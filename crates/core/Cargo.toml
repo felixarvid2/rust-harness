@@ -1,15 +1,16 @@
 [package]
-name = "sele-core"
+name = "loriner-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "The engine of Sele: providers, the agent loop, tools, permissions and sessions"
+description = "The engine of Loriner: providers, the agent loop, tools, permissions and sessions"
 
 [dependencies]
 futures = "0.3"
 globset = "0.4"
 ignore = "0.4"
+jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 libc = "0.2"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["http2", "rustls-tls-native-roots", "stream", "charset", "gzip"] }

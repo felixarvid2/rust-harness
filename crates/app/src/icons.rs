@@ -68,6 +68,9 @@ icons! {
     Chip r#"<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M10 10h4v4h-4zM9.500 3v3M14.500 3v3M9.500 18v3M14.500 18v3M3 9.500h3M3 14.500h3M18 9.500h3M18 14.500h3"/>"#
     Gauge r#"<path d="M4.500 18a9 9 0 1 1 15 0M12 14l4-5"/>"#
     Spark r#"<path d="M12 3c.8 5.500 3.500 8.200 9 9-5.500.8-8.200 3.500-9 9-.8-5.500-3.500-8.200-9-9 5.500-.8 8.200-3.500 9-9z"/>"#
+    Clock r#"<circle cx="12" cy="12" r="8.500"/><path d="M12 7v5l3.500 2"/>"#
+    Pause r#"<path d="M9 6v12M15 6v12"/>"#
+    Play r#"<path d="M8 5.500v13l10.500-6.500z"/>"#
     Squeeze r#"<path d="M4 12h16M12 3v5.500M9 6l3 3 3-3M12 21v-5.500M9 18l3-3 3 3"/>"#
 }
 
@@ -81,7 +84,7 @@ pub fn colored(i: Icon, size: u16, color: impl Fn(&cosmic::Theme) -> Color + 'st
 }
 
 /// The app's mark: a harness of two loops through a ring.
-pub const MARK: &[u8] = include_bytes!("../data/se.sele.Sele.svg");
+pub const MARK: &[u8] = include_bytes!("../data/io.github.felixarvid2.Loriner.svg");
 
 pub fn mark(size: u16) -> widget::Icon {
     cosmic_icon::icon(cosmic_icon::from_svg_bytes(MARK)).size(size)

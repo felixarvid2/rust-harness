@@ -1,17 +1,19 @@
 [package]
-name = "sele"
+name = "loriner"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "Sele: a native AI agent harness for the Linux desktop"
+description = "Loriner: a native AI agent harness for the Linux desktop"
 
 [dependencies]
 libc = "0.2"
 futures = "0.3"
-sele-core = { path = "../core" }
+loriner-core = { path = "../core" }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+# The one that libcosmic has.
+zbus = { version = "6", default-features = false, features = ["comms", "tokio"] }
 
 # The same libcosmic as the COSMIC desktop in the LFS build (epoch 1.12.0).
 # Without the wgpu feature on purpose: the window is drawn by the CPU, starts
@@ -21,3 +23,8 @@ git = "https://github.com/pop-os/libcosmic"
 rev = "be7937d5c2495d002311709d0e68c3f8f845265a"
 default-features = false
 features = ["dbus-config", "markdown", "multi-window", "tokio", "wayland", "winit", "x11", "xdg-portal"]
+
+[dev-dependencies]
+tempfile = "3"
+# The tests play the part of the desktop.
+zbus = { version = "6", default-features = false, features = ["comms", "tokio", "service", "p2p"] }

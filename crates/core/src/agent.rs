@@ -13,6 +13,7 @@ use futures::future::{BoxFuture, join_all};
 use serde_json::Value;
 
 use crate::{
+    bots,
     engine::{Out, Prompt, Source},
     event::{Ask, Choice, Event, Kind, Tool, Usage},
     mcp,
@@ -50,16 +51,19 @@ impl Own {
         for e in self.mcp.want(&p.mcp, &p.looking, &p.cwd).await {
             out.send(Event::Notice(e));
         }
+        if let Some(w) = &p.work {
+            let mut rules = self.rules.lock().unwrap();
+            w.allow.iter().for_each(|r| rules.add(r.clone()));
+        }
         let system = match &p.system {
             Some(s) => s.clone(),
             None => {
-                let s = prompt::system(&p.cwd, &p.instructions);
+                let s = begin(p);
                 out.send(Event::System(s.clone()));
                 s
             }
         };
-        let mut specs = tools::specs();
-        specs.extend(self.mcp.specs().cloned());
+        let specs = self.specs(p);
 
         let mut history = p.history.clone();
         let mut parts = unanswered(&history);
@@ -73,14 +77,22 @@ impl Own {
         run.go(history).await.map(|_| ())
     }
 
+    fn specs(&self, p: &Prompt) -> Vec<Spec> {
+        let mut all = tools::specs();
+        if let Some(w) = &p.work {
+            all.extend(bots::tools::specs(w.home.load(&w.id).is_ok_and(|b| b.talks)));
+        }
+        all.extend(self.mcp.specs().cloned());
+        all
+    }
+
     pub async fn compact(&mut self, p: &Prompt, out: &Out) -> Result<(), String> {
         let source = p.source.as_ref().ok_or_else(|| tr("ingen modell är vald", "no model is chosen").to_string())?;
         if p.history.is_empty() {
             return Err(tr("det finns inget att sammanfatta", "there is nothing to sum up").into());
         }
-        let system = p.system.clone().unwrap_or_else(|| prompt::system(&p.cwd, &p.instructions));
-        let mut specs = tools::specs();
-        specs.extend(self.mcp.specs().cloned());
+        let system = p.system.clone().unwrap_or_else(|| begin(p));
+        let specs = self.specs(p);
         let run = Run { own: self, p, source, out, system, specs, helper: None };
         run.sum_up(&p.history).await.map(|_| ())
     }
@@ -98,6 +110,15 @@ impl Own {
         if !msgs.is_empty() {
             out.send(Event::History(msgs));
         }
+    }
+}
+
+/// The system prompt that a conversation begins with.
+fn begin(p: &Prompt) -> String {
+    let system = prompt::system(&p.cwd, &p.instructions);
+    match &p.work {
+        Some(w) => format!("{system}\n\n{}", w.brief),
+        None => system,
     }
 }
 
@@ -283,7 +304,9 @@ impl Run<'_> {
         let id = format!("{id}#{}", NEXT.fetch_add(1, Ordering::Relaxed));
         let cwd = &self.p.cwd;
         let mcp = self.own.mcp.knows(name);
-        let action = if mcp.is_some() { None } else { Some(Action::parse(name, args, cwd)) };
+        // Its helpers have neither its memory nor its voice.
+        let own = self.p.work.as_ref().filter(|_| self.helper.is_none() && bots::tools::knows(name));
+        let action = if mcp.is_some() || own.is_some() { None } else { Some(Action::parse(name, args, cwd)) };
         let tool = Tool {
             id: id.clone(),
             name: name.into(),
@@ -293,6 +316,7 @@ impl Run<'_> {
             },
             title: match &action {
                 Some(Ok(a)) => a.title(cwd),
+                _ if own.is_some() => bots::tools::title(args),
                 _ => brief(args),
             },
         };
@@ -305,10 +329,11 @@ impl Run<'_> {
             self.out.send(Event::ToolOutput { id: call.clone(), text: format!("{name}  {}\n", tool.title) });
         }
         self.say(Event::ToolStart(tool.clone()));
-        let done = match action {
-            Some(Err(e)) => Outcome::failed(e),
-            Some(Ok(a)) => self.act(tool, a).await,
-            None => match self.may(&tool, &Access::Other(name.into(), mcp == Some(true)), || pretty(args), None).await {
+        let done = match (action, own) {
+            (Some(Err(e)), _) => Outcome::failed(e),
+            (Some(Ok(a)), _) => self.act(tool, a).await,
+            (None, Some(w)) => bots::tools::call(w, name, args),
+            (None, None) => match self.may(&tool, &Access::Other(name.into(), mcp == Some(true)), || pretty(args), None).await {
                 Err(why) => Outcome::failed(why),
                 Ok(()) => self.own.mcp.call(name, args).await,
             },
@@ -366,6 +391,7 @@ impl Run<'_> {
             detail: detail(),
             diff: change.map(tools::diff),
             always: rule.as_ref().map(|r| r.words()),
+            rule: rule.clone(),
         };
         match self.out.ask(ask).await {
             Choice::Once => Ok(()),

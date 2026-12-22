@@ -9,6 +9,7 @@ use tokio::{process::Command, sync::mpsc};
 
 use crate::{
     accounts::{self, Account},
+    bots,
     engine::{Out, Prompt},
     event::{Ask, Choice, Event, Kind, Step, StepStatus, Tool, Usage},
     models::Model,
@@ -67,7 +68,7 @@ async fn connect(who: Who) -> Result<Line, String> {
         "protocolVersion": 1,
         // It reads files and runs commands by itself, not through us.
         "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
-        "clientInfo": {"name": "sele", "title": "Sele", "version": env!("CARGO_PKG_VERSION")},
+        "clientInfo": {"name": "loriner", "title": "Loriner", "version": env!("CARGO_PKG_VERSION")},
     });
     let r = peer.ask_soon("initialize", hello, SOON).await?;
     let loads = r["agentCapabilities"]["loadSession"] == true;
@@ -127,7 +128,13 @@ impl Agent {
         let cwd = self.cwd(p);
         let line = self.line.as_mut().expect("just made");
         if line.session.is_none() {
-            let params = json!({"cwd": cwd, "mcpServers": []});
+            // The system's agent is another user, and cannot start our program.
+            let own = p.work.as_ref().filter(|_| self.who == Who::Antigravity).and_then(bots::serve::command);
+            let servers: Vec<Value> = own
+                .map(|(command, args)| json!({"name": bots::serve::NAME, "command": command, "args": args, "env": []}))
+                .into_iter()
+                .collect();
+            let params = json!({"cwd": cwd, "mcpServers": servers});
             let mut session = None;
             if let Some(old) = p.native.as_ref().filter(|_| line.loads) {
                 let mut with = params.clone();
@@ -325,6 +332,7 @@ impl Hears<'_> {
             diff: content(&call["content"]).1,
             always: always.as_ref().map(|_| t.name.clone()),
             tool: t,
+            rule: None,
         };
         let options = Options {
             once: option("allow_once").map(|o| o.0),

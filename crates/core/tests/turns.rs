@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use sele_core::{
+use loriner_core::{
     config::Config,
     engine::{self, Choice, Secret, Source},
     event::{self, Command as Do, Event},
@@ -165,7 +165,7 @@ async fn whole(wire: Wire) {
     for w in asked.windows(2) {
         assert_eq!(w[0][..], w[1][..w[0].len()], "{wire:?}");
     }
-    sele_core::session::delete(&s.meta.id).unwrap();
+    loriner_core::session::delete(&s.meta.id).unwrap();
 }
 
 #[tokio::test]

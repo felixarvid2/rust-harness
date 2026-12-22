@@ -756,7 +756,7 @@ async fn fetch(url: reqwest::Url) -> Outcome {
     let near = url.host_str().is_some_and(crate::providers::is_near);
     let host = url.host_str().map(str::to_string);
     let client = reqwest::Client::builder()
-        .user_agent(concat!("Mozilla/5.0 (compatible; Sele/", env!("CARGO_PKG_VERSION"), ")"))
+        .user_agent(concat!("Mozilla/5.0 (compatible; Loriner/", env!("CARGO_PKG_VERSION"), ")"))
         .timeout(Duration::from_secs(40))
         // The user said yes to one site: another one is a new question.
         .redirect(reqwest::redirect::Policy::custom(move |a| {

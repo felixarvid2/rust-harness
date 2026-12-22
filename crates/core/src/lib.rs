@@ -1,10 +1,11 @@
-//! The engine of Sele, without a window: providers, the agent loop, tools,
+//! The engine of Loriner, without a window: providers, the agent loop, tools,
 //! permissions, sessions, and the connections to other agents (Claude Code,
 //! Codex, Antigravity and the system agent of the LFS build).
 
 pub mod accounts;
 pub mod acp;
 pub mod agent;
+pub mod bots;
 pub mod choose;
 pub mod claude;
 pub mod codex;

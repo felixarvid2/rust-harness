@@ -14,7 +14,7 @@ use cosmic::{
         text_input,
     },
 };
-use sele_core::{
+use loriner_core::{
     accounts::Account,
     engine::{self, Choice},
     event,
@@ -99,6 +99,10 @@ pub fn with<'a>(a: &'a App, page: El<'a>) -> El<'a> {
         notes.push(
             container(inside.spacing(9).align_y(Alignment::Center)).padding([4, 8, 4, 14]).class(lined(raised, hair, 12.0)).into(),
         );
+    }
+    if let Some(run) = crate::agents::under(a) {
+        let below = container(run).padding([0, 16, 14, 16]).max_width(COLUMN + 32.0);
+        return column![page, container(below).center_x(Length::Fill)].into();
     }
     // The composer keeps its place whatever comes above it, and so its focus.
     let gap = if notes.is_empty() { 0.0 } else { 8.0 };
@@ -231,7 +235,7 @@ fn chips(a: &App) -> El<'_> {
         line = line.push(sign(Icon::Picture, tr("Bifoga bilder (de kan också klistras in)", "Attach pictures (they can be pasted too)"), QUIET, Message::AddImages));
     }
     // The folder is settled with the first question.
-    if a.now.session.is_empty() && !app::is_system(&m.choice) {
+    if a.now.session.is_empty() && m.agent.is_none() && !app::is_system(&m.choice) {
         let name = m.cwd.file_name().map_or_else(|| "/".into(), |n| n.to_string_lossy().into_owned());
         let name = if m.cwd == paths::home() { "~".into() } else { name };
         line = line.push(opens(a, Menu::Folder, chip(Icon::Folder, name, CHIP, 150.0, toggle(Menu::Folder)), || folders(a)));
@@ -290,7 +294,7 @@ fn folders(a: &App) -> El<'_> {
     }
     items.push(
         container(
-            text_input::text_input("~/projekt", a.folder_text.as_str())
+            text_input::text_input(tr("~/projekt", "~/projects"), a.folder_text.as_str())
                 .on_input(Message::FolderText)
                 .on_submit(|t| Message::Folder(t.into()))
                 .width(Length::Fill),

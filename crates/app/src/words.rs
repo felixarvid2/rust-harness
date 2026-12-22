@@ -1,6 +1,6 @@
 //! Numbers as people write them.
 
-use sele_core::words::swedish;
+use loriner_core::words::swedish;
 
 fn decimal(n: f64, places: usize) -> String {
     let s = format!("{n:.places$}");

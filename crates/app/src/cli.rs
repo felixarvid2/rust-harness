@@ -1,11 +1,11 @@
-//! Sele without a window, for scripts and other machines.
+//! Loriner without a window, for scripts and other machines.
 
 use std::{
     io::{IsTerminal, Read, Write},
     path::PathBuf,
 };
 
-use sele_core::{
+use loriner_core::{
     accounts::{self, Account, Status, Step},
     choose,
     config::{Config, KeyFrom, Keys},
@@ -17,38 +17,42 @@ use sele_core::{
 };
 use tokio::sync::mpsc;
 
-const HELP_SV: &str = "\
-sele – AI-agent för Linux
+use crate::cli_agents;
 
-  sele [MAPP]                     öppna appen, i en mapp om den anges
-  sele run [VAL] \"fråga\"          svara i terminalen (läser också från en pipe)
+const HELP_SV: &str = "\
+loriner – AI-agent för Linux
+
+  loriner [MAPP]                     öppna appen, i en mapp om den anges
+  loriner run [VAL] \"fråga\"          svara i terminalen (läser också från en pipe)
       -m, --model LEVERANTÖR/MODELL   t.ex. deepseek/deepseek-v4-pro, claude, claude/opus, codex, system
       -C, --cd MAPP                   mappen att arbeta i
           --mode ask|edits|auto|plan  vad som får göras utan att fråga (ask)
           --effort low|medium|high|max
       -q, --quiet                     bara svaret, inget om verktygen
-  sele models [LEVERANTÖR]        leverantörer, eller en leverantörs modeller
-  sele key LEVERANTÖR             spara en API-nyckel (läses från terminalen eller en pipe)
-  sele login claude|codex|google  logga in i webbläsaren
-  sele logout claude|codex|google
-  sele status                     konton och nycklar
+  loriner agents …                   självständiga agenter: se `loriner agents help`
+  loriner models [LEVERANTÖR]        leverantörer, eller en leverantörs modeller
+  loriner key LEVERANTÖR             spara en API-nyckel (läses från terminalen eller en pipe)
+  loriner login claude|codex|google  logga in i webbläsaren
+  loriner logout claude|codex|google
+  loriner status                     konton och nycklar
 ";
 
 const HELP_EN: &str = "\
-sele – an AI agent for Linux
+loriner – an AI agent for Linux
 
-  sele [FOLDER]                   open the app, in a folder if one is given
-  sele run [OPTIONS] \"question\"   answer in the terminal (reads from a pipe too)
+  loriner [FOLDER]                   open the app, in a folder if one is given
+  loriner run [OPTIONS] \"question\"   answer in the terminal (reads from a pipe too)
       -m, --model PROVIDER/MODEL      e.g. deepseek/deepseek-v4-pro, claude, claude/opus, codex, system
       -C, --cd FOLDER                 the folder to work in
           --mode ask|edits|auto|plan  what may be done without asking (ask)
           --effort low|medium|high|max
       -q, --quiet                     only the answer, nothing of the tools
-  sele models [PROVIDER]          providers, or the models of one
-  sele key PROVIDER               save an API key (read from the terminal or a pipe)
-  sele login claude|codex|google  sign in in the browser
-  sele logout claude|codex|google
-  sele status                     accounts and keys
+  loriner agents …                   agents with a life of their own: see `loriner agents help`
+  loriner models [PROVIDER]          providers, or the models of one
+  loriner key PROVIDER               save an API key (read from the terminal or a pipe)
+  loriner login claude|codex|google  sign in in the browser
+  loriner logout claude|codex|google
+  loriner status                     accounts and keys
 ";
 
 /// Some: it was something for the terminal, and this is how it ended.
@@ -62,12 +66,14 @@ pub fn run(args: &[String]) -> Option<i32> {
         "login" => Box::pin(login(rest.first().cloned())),
         "logout" => Box::pin(async move { accounts::sign_out(account(args.get(1))?).await }),
         "status" => Box::pin(status()),
+        "agents" => Box::pin(cli_agents::run(rest.to_vec())),
+        "agent-tools" => Box::pin(std::future::ready(cli_agents::tools(rest))),
         "help" | "-h" | "--help" => {
             print!("{}", if swedish() { HELP_SV } else { HELP_EN });
             return Some(0);
         }
         "-V" | "--version" => {
-            println!("sele {}", env!("CARGO_PKG_VERSION"));
+            println!("loriner {}", env!("CARGO_PKG_VERSION"));
             return Some(0);
         }
         _ => return None,
@@ -78,7 +84,7 @@ pub fn run(args: &[String]) -> Option<i32> {
     Some(match done {
         Ok(()) => 0,
         Err(e) => {
-            eprintln!("sele: {e}");
+            eprintln!("loriner: {e}");
             1
         }
     })
@@ -103,8 +109,8 @@ async fn status() -> Result<(), String> {
         };
         println!("{:<22} {s}", a.name());
     }
-    if sele_core::system::present() {
-        println!("{:<22} {}", tr("Systemagenten", "The system agent"), sele_core::system::agent().map_or_else(|e| e, |a| a.url));
+    if loriner_core::system::present() {
+        println!("{:<22} {}", tr("Systemagenten", "The system agent"), loriner_core::system::agent().map_or_else(|e| e, |a| a.url));
     }
     let (config, keys) = (Config::load()?, Keys::load()?);
     for p in config.providers() {
@@ -148,7 +154,7 @@ async fn models(provider: Option<String>) -> Result<(), String> {
 
 async fn key(provider: Option<String>) -> Result<(), String> {
     let (config, mut keys) = (Config::load()?, Keys::load()?);
-    let id = provider.ok_or(tr("vilken leverantör? se `sele models`", "which provider? see `sele models`"))?;
+    let id = provider.ok_or(tr("vilken leverantör? se `loriner models`", "which provider? see `loriner models`"))?;
     let p = config.provider(&id).ok_or_else(|| format!("{id}: {}", tr("okänd leverantör", "unknown provider")))?;
     if let Some(page) = &p.key_page {
         eprintln!("{} {page}", tr("Nyckeln skapas på", "Keys are made at"));
@@ -250,11 +256,11 @@ async fn ask(args: Vec<String>) -> Result<(), String> {
         let mut value = || args.next().ok_or_else(|| format!("{a}: {}", tr("ett värde saknas", "a value is missing")));
         match a.as_str() {
             "-m" | "--model" => choice = Some(choose::parse(&value()?, &config)?),
-            "-C" | "--cd" => cwd = sele_core::paths::expand(&value()?),
+            "-C" | "--cd" => cwd = loriner_core::paths::expand(&value()?),
             "--mode" => mode = Mode::from_id(&value()?).ok_or("--mode ask|edits|auto|plan")?,
             "--effort" => {
                 let v = value()?;
-                effort = Some(sele_core::wire::Effort::ALL.into_iter().find(|e| e.word() == Some(&v)).ok_or("--effort low|medium|high|max")?);
+                effort = Some(loriner_core::wire::Effort::ALL.into_iter().find(|e| e.word() == Some(&v)).ok_or("--effort low|medium|high|max")?);
             }
             "-q" | "--quiet" => quiet = true,
             "--" => words.extend(args.by_ref()),
@@ -276,7 +282,7 @@ async fn ask(args: Vec<String>) -> Result<(), String> {
         Some(c) => c,
         None => choose::first(&config, &keys)
             .await
-            .ok_or(tr("ingen modell: logga in med `sele login` eller lägg till en nyckel med `sele key`", "no model: sign in with `sele login` or add a key with `sele key`"))?,
+            .ok_or(tr("ingen modell: logga in med `loriner login` eller lägg till en nyckel med `loriner key`", "no model: sign in with `loriner login` or add a key with `loriner key`"))?,
     };
     if let Some(e) = effort {
         choice.effort = e;
@@ -302,7 +308,7 @@ async fn ask(args: Vec<String>) -> Result<(), String> {
     let mut fresh = true;
     while let Some(e) = events.recv().await {
         if let Err(e) = session.apply(&e) {
-            eprintln!("sele: {e}");
+            eprintln!("loriner: {e}");
         }
         match e {
             Event::Text(t) => {

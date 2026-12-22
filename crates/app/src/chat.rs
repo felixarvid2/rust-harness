@@ -8,7 +8,7 @@ use cosmic::{
     },
     widget::{self, column, container, markdown, mouse_area, scrollable, space, text},
 };
-use sele_core::{
+use loriner_core::{
     engine,
     event::{Kind, Tool},
     paths,
@@ -37,14 +37,21 @@ pub fn title(a: &App) -> El<'_> {
     if a.tab.is_some() {
         return text::heading(tr("Inställningar", "Settings")).into();
     }
+    if let Some(t) = crate::agents::title(a) {
+        return text::heading(t).into();
+    }
     let m = &a.now.session.meta;
     if m.title.is_empty() {
-        return text::heading("Sele").into();
+        return text::heading("Loriner").into();
     }
     let most = (a.width - 420.0).max(120.0);
     row![
         container(one(text::heading(m.title.as_str()))).max_width(most * 0.65),
-        container(one_end(soft(paths::short(&m.cwd)))).max_width(most * 0.35),
+        container(match m.agent.as_ref().and_then(|id| a.agents.get(id)) {
+            Some(s) => one(soft(s.bot.name.as_str())),
+            None => one_end(soft(paths::short(&m.cwd))),
+        })
+        .max_width(most * 0.35),
     ]
     .spacing(10)
     .align_y(Alignment::Center)
@@ -380,15 +387,32 @@ pub fn changes<'a>(diff: &'a str, height: Option<f32>) -> El<'a> {
 
 // --- before the first question ----------------------------------------------------
 
+/// The first words with a standing agent.
+fn meet<'a>(s: &'a crate::agents::Seen) -> El<'a> {
+    let hint = tr(
+        "Fråga vad den har gjort, eller säg vad den ska komma ihåg eller göra annorlunda.",
+        "Ask what it has done, or tell it what to remember or do differently.",
+    );
+    let all = column![agent_face(&s.bot.name, 72.0), text::title2(s.bot.name.as_str()), text::body(s.bot.about.as_str()), soft(hint)]
+        .spacing(12)
+        .align_x(Alignment::Center);
+    container(all).padding(24).center(Length::Fill).into()
+}
+
 fn welcome(a: &App) -> El<'_> {
+    if let Some(s) = a.now.session.meta.agent.as_ref().and_then(|id| a.agents.get(id))
+        && a.ready()
+    {
+        return meet(s);
+    }
     let mut all = column![mark(64), text::title2(tr("Vad ska vi göra?", "What shall we do?"))]
         .spacing(14)
         .align_x(Alignment::Center)
         .width(Length::Fill);
     if a.ready() {
         all = all.push(soft(tr(
-            "Sele läser, skriver och kör i mappen du väljer, och frågar innan något ändras.",
-            "Sele reads, writes and runs in the folder you choose, and asks before anything is changed.",
+            "Loriner läser, skriver och kör i mappen du väljer, och frågar innan något ändras.",
+            "Loriner reads, writes and runs in the folder you choose, and asks before anything is changed.",
         )).align_x(Alignment::Center));
         let ideas: [(Icon, &str, &str); 4] = [
             (Icon::Search, tr("Förklara projektet", "Explain the project"), tr("Förklara vad projektet i den här mappen gör och hur det är uppbyggt.", "Explain what the project in this folder does and how it is built.")),
@@ -422,7 +446,7 @@ fn welcome(a: &App) -> El<'_> {
 /// The ways to get a model, when there is none.
 fn begin(a: &App) -> El<'_> {
     let mut all = column![].spacing(8).max_width(560).width(Length::Fill);
-    for account in sele_core::accounts::Account::ALL {
+    for account in loriner_core::accounts::Account::ALL {
         all = all.push(crate::settings::account(a, account));
     }
     let way = |picture: El<'static>, name: &'static str, about: String, m: Message| -> El<'static> {
@@ -436,11 +460,11 @@ fn begin(a: &App) -> El<'_> {
         tr("DeepSeek, OpenCode, OpenScale, OpenRouter och ett trettiotal till", "DeepSeek, OpenCode, OpenScale, OpenRouter and some thirty more").into(),
         Message::ShowSettings(Some(Tab::Models)),
     ));
-    if sele_core::system::present() {
+    if loriner_core::system::present() {
         all = all.push(way(
             badge(Icon::Chip, 34.0),
             tr("Datorns egen agent", "The computer's own agent"),
-            sele_core::system::agent_model().unwrap_or_else(|| tr("Den som följer med systemet", "The one that comes with the system").into()),
+            loriner_core::system::agent_model().unwrap_or_else(|| tr("Den som följer med systemet", "The one that comes with the system").into()),
             Message::Choose(engine::Choice::new(engine::SYSTEM, "")),
         ));
     }

@@ -1,5 +1,5 @@
-//! What the user has chosen (~/.config/sele/config.toml), and the keys
-//! (~/.local/share/sele/keys.json, readable by the user only).
+//! What the user has chosen (~/.config/loriner/config.toml), and the keys
+//! (~/.local/share/loriner/keys.json, readable by the user only).
 
 use std::{
     collections::BTreeMap,
@@ -14,6 +14,7 @@ use crate::{
     paths,
     permission::Mode,
     providers::{self, Provider, Wire},
+    words::Language,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -45,6 +46,7 @@ fn yes() -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]
 pub struct Config {
+    pub language: Language,
     /// What answers in a new conversation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub choice: Option<Choice>,

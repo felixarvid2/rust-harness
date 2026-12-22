@@ -11,14 +11,14 @@ use cosmic::{
         text_input, toggler,
     },
 };
-use sele_core::{
+use loriner_core::{
     accounts::{self, Account, Status, Step},
     config::{Config, Custom, KeyFrom, McpServer, id_from},
     engine::Choice,
     models::{self, Model},
     paths,
     providers::{Provider, Wire},
-    words::tr,
+    words::{Language, speak, tr},
 };
 use tokio::sync::mpsc;
 
@@ -40,7 +40,7 @@ pub enum Tab {
 impl Tab {
     pub fn all() -> Vec<Tab> {
         let mut all = vec![Tab::Accounts, Tab::Models, Tab::System, Tab::Tools, Tab::General];
-        all.retain(|t| *t != Tab::System || sele_core::system::present());
+        all.retain(|t| *t != Tab::System || loriner_core::system::present());
         all
     }
 
@@ -102,6 +102,7 @@ pub enum Message {
     AddServer,
     Server(String, bool),
     RemoveServer(String),
+    Language(Language),
     Instructions(text_editor::Action),
     SaveInstructions,
 }
@@ -424,6 +425,11 @@ impl App {
                 self.config.mcp.remove(&name);
                 self.save_config();
             }
+            Message::Language(l) => {
+                speak(l);
+                self.config.language = l;
+                self.save_config();
+            }
             Message::Instructions(action) => s.instructions.perform(action),
             Message::SaveInstructions => {
                 self.config.instructions = s.instructions.text().trim().into();
@@ -481,8 +487,8 @@ pub fn view(a: &App, tab: Tab) -> El<'_> {
 
 fn all_accounts(a: &App) -> El<'_> {
     let mut all = column![about(tr(
-        "Logga in i webbläsaren med det konto du redan har. Inloggningen görs av tillverkarens eget program, som också sköter den; Sele ser aldrig lösenord eller nycklar.",
-        "Sign in in the browser with the account you already have. It is done by the maker's own program, which also keeps it; Sele never sees passwords or keys.",
+        "Logga in i webbläsaren med det konto du redan har. Inloggningen görs av tillverkarens eget program, som också sköter den; Loriner ser aldrig lösenord eller nycklar.",
+        "Sign in in the browser with the account you already have. It is done by the maker's own program, which also keeps it; Loriner never sees passwords or keys.",
     ))]
     .spacing(10);
     for x in Account::ALL {
@@ -703,7 +709,7 @@ fn custom(f: &Form) -> El<'_> {
             named(tr("Protokoll", "Protocol"), wires.wrap()),
             row![
                 named(tr("API-nyckel", "API key"), key),
-                named(tr("Modeller, om listan inte går att hämta", "Models, if the list cannot be fetched"), input("modell-1, modell-2", &f.models, Message::CustomModels)),
+                named(tr("Modeller, om listan inte går att hämta", "Models, if the list cannot be fetched"), input(tr("modell-1, modell-2", "model-1, model-2"), &f.models, Message::CustomModels)),
             ]
             .spacing(10),
             row![
@@ -727,14 +733,14 @@ fn switch<'a>(name: &'a str, words: &'a str, on: bool, to: impl Fn(bool) -> Mess
 }
 
 fn system(a: &App) -> El<'_> {
-    let agent = match sele_core::system::agent() {
+    let agent = match loriner_core::system::agent() {
         Ok(g) => {
-            let model = sele_core::system::agent_model().unwrap_or_default();
+            let model = loriner_core::system::agent_model().unwrap_or_default();
             row![dot(7.0, good), one(soft(format!("{model} · {}", g.url)))].spacing(7).align_y(Alignment::Center)
         }
         Err(e) => row![dot(7.0, warn), soft(e).wrapping(Wrapping::WordOrGlyph)].spacing(7).align_y(Alignment::Center),
     };
-    let port = sele_core::system::local_port().map_or_else(String::new, |p| format!("127.0.0.1:{p}"));
+    let port = loriner_core::system::local_port().map_or_else(String::new, |p| format!("127.0.0.1:{p}"));
     column![
         about(tr(
             "Det här bygget har en egen AI. Den går att använda härifrån också.",
@@ -744,7 +750,7 @@ fn system(a: &App) -> El<'_> {
             row![
                 badge(Icon::Chip, 34.0),
                 column![text::heading(tr("Systemagenten", "The system agent")), agent].width(Length::Fill),
-                word(None, tr("Använd", "Use"), NORMAL, All::Choose(Choice::new(sele_core::engine::SYSTEM, ""))),
+                word(None, tr("Använd", "Use"), NORMAL, All::Choose(Choice::new(loriner_core::engine::SYSTEM, ""))),
             ]
             .spacing(12)
             .align_y(Alignment::Center),
@@ -829,7 +835,21 @@ fn general(a: &App) -> El<'_> {
         });
     let changed = a.settings.instructions.text().trim() != a.config.instructions;
     let file = |name: &'static str, p: String| row![soft(name).width(140), soft(p).font(cosmic::font::mono())].spacing(8);
+    let mut languages = row![].spacing(6);
+    for l in Language::ALL {
+        let look = if l == a.config.language { LIT } else { CHIP };
+        languages = languages.push(press(text::body(l.name()), look, say(Message::Language(l))).padding([7, 12]));
+    }
     column![
+        card(
+            column![
+                // In both, for the one who cannot read the other.
+                text::heading("Språk · Language"),
+                about(tr("Gäller fönstret och terminalen. Modellerna svarar på det språk du skriver.", "For the window and the terminal. The models answer in the language you write in.")),
+                languages.wrap(),
+            ]
+            .spacing(10),
+        ),
         card(
             column![
                 text::heading(tr("Egna instruktioner", "Your own instructions")),
@@ -846,14 +866,14 @@ fn general(a: &App) -> El<'_> {
             column![
                 text::heading(tr("Filer", "Files")),
                 file(tr("Inställningar", "Settings"), paths::short(&Config::path())),
-                file(tr("Samtal", "Conversations"), paths::short(&sele_core::session::folder())),
+                file(tr("Samtal", "Conversations"), paths::short(&loriner_core::session::folder())),
             ]
             .spacing(6),
         ),
         card(
             row![
                 mark(40),
-                column![text::heading(format!("Sele {}", env!("CARGO_PKG_VERSION"))), soft(tr("En agent för Linux, skriven i Rust", "An agent for Linux, written in Rust"))]
+                column![text::heading(format!("Loriner {}", env!("CARGO_PKG_VERSION"))), soft(tr("En agent för Linux, skriven i Rust", "An agent for Linux, written in Rust"))]
                     .width(Length::Fill),
                 press(
                     row![icon(Icon::Out, 14), text::body("GitHub")].spacing(7).align_y(Alignment::Center),

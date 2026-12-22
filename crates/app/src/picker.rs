@@ -5,7 +5,7 @@ use cosmic::{
     iced::{Alignment, Length, widget::row},
     widget::{column, container, scrollable, text},
 };
-use sele_core::{
+use loriner_core::{
     accounts::{Account, Status},
     engine::{self, Choice},
     models::Model,
@@ -120,13 +120,13 @@ pub fn view(a: &App) -> El<'_> {
             _ => {}
         }
     }
-    if sele_core::system::present() && (search.is_empty() || "systemagenten system agent goose".contains(&search.to_lowercase())) {
+    if loriner_core::system::present() && (search.is_empty() || "systemagenten system agent goose".contains(&search.to_lowercase())) {
         all.push(group(badge(Icon::Chip, 24.0), tr("Datorns egen agent", "The computer's own agent"), String::new(), None));
         all.push(line(
             a,
             Choice::new(engine::SYSTEM, ""),
             tr("Systemagenten", "The system agent").into(),
-            sele_core::system::agent_model().unwrap_or_default(),
+            loriner_core::system::agent_model().unwrap_or_default(),
             String::new(),
         ));
     }
@@ -180,7 +180,7 @@ fn named(a: &App, c: &Choice) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sele_core::models::guess;
+    use loriner_core::models::guess;
 
     #[test]
     fn search_takes_every_word() {

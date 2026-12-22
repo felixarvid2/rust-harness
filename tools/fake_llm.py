@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""A pretend model for trying Sele without a key or a network.
+"""A pretend model for trying Loriner without a key or a network.
 
-Speaks the four protocols Sele knows, streaming: OpenAI chat completions and
+Speaks the four protocols Loriner knows, streaming: OpenAI chat completions and
 responses, Anthropic messages and Gemini generateContent.
 
     python3 tools/fake_llm.py [PORT] [-d FILE] [-v]
@@ -13,6 +13,8 @@ What it does depends on the last thing the user wrote:
     "write: PATH"  writes a file, then says it is done
     "plan"         makes a plan, then says it is done
     "slow"         answers with many small pieces, slowly
+    "say: TEXT"    answers with TEXT
+    "call: N JSON" calls the tool N with JSON, then says it is done
 anything else      answers with some Markdown
 """
 import json, sys, time
@@ -55,6 +57,12 @@ def decide(user, after_tool, tools):
         return "", "", ("plan", {"steps": [
             {"text": "Läs koden", "status": "done"}, {"text": "Skriv ändringen", "status": "doing"},
             {"text": "Kör testerna", "status": "todo"}]})
+    if last.startswith("say: "):
+        return "", last[5:], None
+    if last.startswith("call: "):
+        name, args = last[6:].split(" ", 1)
+        if name := next((t for t in tools if t == name or t.endswith("__" + name)), None):
+            return "", "", (name, json.loads(args))
     if last == "slow":
         return "Funderar.", "ord " * 60, None
     return "Användaren vill ha ett svar.", ANSWER, None

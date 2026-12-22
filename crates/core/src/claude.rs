@@ -1,5 +1,5 @@
 //! Claude Code, as Anthropic ships it, run as a program of its own for each
-//! prompt. It signs in by itself: Sele never sees its tokens. What is spoken
+//! prompt. It signs in by itself: Loriner never sees its tokens. What is spoken
 //! is its documented stream of JSON lines.
 
 use std::{collections::HashMap, process::Stdio};
@@ -12,6 +12,7 @@ use tokio::{
 
 use crate::{
     accounts::{self, Account},
+    bots,
     engine::{Out, Prompt},
     event::{Ask, Choice, Event, Kind, Step, StepStatus, Tool, Usage},
     models::Model,
@@ -59,6 +60,12 @@ impl Claude {
         }
         if let Some(n) = &p.native {
             c.args(["--resume", n]);
+        }
+        if let Some((command, args)) = p.work.as_ref().and_then(bots::serve::command) {
+            let name = bots::serve::NAME;
+            let servers = json!({"mcpServers": {name: {"command": command, "args": args}}});
+            // Its own tools: they only touch its own files, so they are not asked about.
+            c.args(["--mcp-config", &servers.to_string(), "--allowedTools", &format!("mcp__{name}")]);
         }
         let mut child = c.spawn().map_err(|e| format!("claude: {e}"))?;
         let _family = child.id().map(|id| Family(id as i32));
@@ -285,6 +292,7 @@ impl Hears<'_> {
                 crate::tools::diff(&crate::event::Change { path: String::new(), before: Some(before), after })
             }),
             always: suggested.map(|s| meant(s)),
+            rule: None,
         }
     }
 }

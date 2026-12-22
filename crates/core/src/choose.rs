@@ -106,7 +106,7 @@ pub fn parse(text: &str, config: &Config) -> Result<Choice, String> {
     if engine::is_agent(first) || config.provider(first).is_some() {
         Ok(Choice::new(first, model))
     } else {
-        Err(format!("{first}: {}", tr("okänd leverantör (se `sele models`)", "unknown provider (see `sele models`)")))
+        Err(format!("{first}: {}", tr("okänd leverantör (se `loriner models`)", "unknown provider (see `loriner models`)")))
     }
 }
 

@@ -191,7 +191,7 @@ pub fn client(p: &Provider) -> &'static Client {
     static NEAR: OnceLock<Client> = OnceLock::new();
     let make = |near: bool| {
         let b = Client::builder()
-            .user_agent(concat!("sele/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("loriner/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(20))
             .read_timeout(SILENCE)
             // A key must not follow along to another address.

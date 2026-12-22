@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
-use sele_core::{
+use loriner_core::{
     choose,
     config::{Config, Keys},
     engine::{self, Choice},

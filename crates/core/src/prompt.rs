@@ -10,7 +10,7 @@ use crate::{
 };
 
 const RULES: &str = "\
-You are Sele, a coding and system assistant in a desktop app on the user's own Linux computer. You work in a folder \
+You are Loriner, a coding and system assistant in a desktop app on the user's own Linux computer. You work in a folder \
 the user has chosen, with tools that read, search and change files and run commands.
 
 How you work
@@ -86,7 +86,7 @@ fn project_files(cwd: &Path) -> Vec<(String, String)> {
     out
 }
 
-const OPEN: &str = "<sele>";
+const OPEN: &str = "<loriner>";
 
 /// What has changed since the last time it was said, if anything.
 pub fn note(history: &[Msg], mode: Mode) -> Option<String> {
@@ -96,7 +96,7 @@ pub fn note(history: &[Msg], mode: Mode) -> Option<String> {
         Mode::Auto => "nothing is asked about: be careful",
         Mode::Plan => "PLAN MODE. Change nothing. Look into it, then answer with a plan for the user to approve",
     };
-    let now = format!("{OPEN}Today is {}. Mode: {mode}.</sele>", today());
+    let now = format!("{OPEN}Today is {}. Mode: {mode}.</loriner>", today());
     let last = history.iter().rev().flat_map(|m| m.parts.iter().rev()).find_map(|p| match p {
         Part::Text(t) if t.starts_with(OPEN) => Some(t),
         _ => None,

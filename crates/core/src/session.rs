@@ -1,4 +1,4 @@
-//! Conversations, kept in ~/.local/share/sele/sessions: ID.jsonl grows at its
+//! Conversations, kept in ~/.local/share/loriner/sessions: ID.jsonl grows at its
 //! end as things happen, and ID.json holds what the list shows.
 
 use std::{
@@ -13,6 +13,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    bots::{Home, Work},
     config::Config,
     engine::{Choice, Prompt, Source},
     event::{Change, Event, Image, Step},
@@ -34,6 +35,33 @@ pub struct Meta {
     pub choice: Choice,
     #[serde(default)]
     pub mode: Mode,
+    /// The standing agent that this is a conversation with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// How it went, when the agent did this by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<Run>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Run {
+    pub how: How,
+    /// The beginning of what it said at the end, or what went wrong.
+    #[serde(default)]
+    pub gist: String,
+    /// The user has not seen it.
+    #[serde(default)]
+    pub news: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum How {
+    Working,
+    Done,
+    /// It had nothing to say.
+    Quiet,
+    Failed,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -61,6 +89,11 @@ pub struct Session {
     seen: BTreeMap<String, usize>,
     saved: usize,
     folder: PathBuf,
+    pub bots: Home,
+    /// Said before the next question, but not shown: why a standing agent woke.
+    pub why: Option<String>,
+    /// How many agents the task has gone through.
+    pub hops: u8,
 }
 
 pub fn folder() -> PathBuf {
@@ -76,7 +109,7 @@ pub fn list() -> Vec<Meta> {
     list_in(&folder())
 }
 
-fn list_in(folder: &Path) -> Vec<Meta> {
+pub(crate) fn list_in(folder: &Path) -> Vec<Meta> {
     let files = fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path());
     let mut all: Vec<Meta> = files
         .filter(|p| p.extension().is_some_and(|e| e == "json"))
@@ -87,11 +120,15 @@ fn list_in(folder: &Path) -> Vec<Meta> {
 }
 
 pub fn delete(id: &str) -> Result<(), String> {
+    delete_in(&folder(), id)
+}
+
+pub(crate) fn delete_in(folder: &Path, id: &str) -> Result<(), String> {
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
         return Err("not a conversation".into());
     }
     for end in ["json", "jsonl"] {
-        match fs::remove_file(folder().join(format!("{id}.{end}"))) {
+        match fs::remove_file(folder.join(format!("{id}.{end}"))) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
             _ => {}
         }
@@ -104,10 +141,10 @@ impl Session {
         Self::new_in(folder(), cwd, choice, mode)
     }
 
-    fn new_in(folder: PathBuf, cwd: PathBuf, choice: Choice, mode: Mode) -> Self {
+    pub(crate) fn new_in(folder: PathBuf, cwd: PathBuf, choice: Choice, mode: Mode) -> Self {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
         let id = format!("{:x}-{:x}", nanos, std::process::id());
-        let meta = Meta { id, title: String::new(), cwd, created: now(), updated: now(), choice, mode };
+        let meta = Meta { id, title: String::new(), cwd, created: now(), updated: now(), choice, mode, agent: None, run: None };
         Self {
             meta,
             transcript: Transcript::default(),
@@ -117,7 +154,10 @@ impl Session {
             native: BTreeMap::new(),
             seen: BTreeMap::new(),
             saved: 0,
+            bots: Home { sessions: folder.clone(), ..Home::default() },
             folder,
+            why: None,
+            hops: 0,
         }
     }
 
@@ -125,7 +165,7 @@ impl Session {
         Self::load_from(folder(), id)
     }
 
-    fn load_from(folder: PathBuf, id: &str) -> Result<Self, String> {
+    pub(crate) fn load_from(folder: PathBuf, id: &str) -> Result<Self, String> {
         let meta = folder.join(format!("{id}.json"));
         let meta: Meta = serde_json::from_slice(&fs::read(&meta).map_err(|e| format!("{}: {e}", meta.display()))?)
             .map_err(|e| format!("{}: {e}", meta.display()))?;
@@ -203,7 +243,8 @@ impl Session {
     pub fn ask(&mut self, text: String, images: Vec<Image>, source: Option<Source>, config: &Config) -> Result<Prompt, String> {
         let line = self.meta.choice.line().to_string();
         let known = self.seen.get(&line).copied().unwrap_or(0).min(self.transcript.entries.len());
-        let missed = retell(&self.transcript.entries[known..], 40_000);
+        let missed = retell(&self.transcript.entries[known..], 40_000).into_iter().chain(self.why.take());
+        let missed = missed.reduce(|a, b| format!("{a}\n\n{b}"));
         if self.meta.title.is_empty() {
             self.meta.title = title(&text);
         }
@@ -246,8 +287,15 @@ impl Session {
             system: self.system.clone(),
             instructions: config.instructions.clone(),
             mcp: config.mcp.clone(),
+            work: self.work(),
             looking: if config.system_tools { crate::system::looking_tools() } else { BTreeMap::new() },
         }
+    }
+
+    /// None also when the agent has been deleted: then it is only a conversation.
+    fn work(&self) -> Option<Work> {
+        let bot = self.bots.load(self.meta.agent.as_ref()?).ok()?;
+        Some(Work { brief: self.bots.brief(&bot), home: self.bots.clone(), id: bot.id, allow: bot.allow, hops: self.hops })
     }
 
     /// Take in what the engine says. Returns the entry that changed.
