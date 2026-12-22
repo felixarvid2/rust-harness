@@ -1,9 +1,13 @@
-# Build the .deb and publish it as a release. Started by hand: Actions, release,
-# Run workflow. The version is the one in Cargo.toml, and what is new is told in
-# docs/releases/VERSION.md.
+# A release: merge docs/releases/vX.Y.Z.md, the text that tells what is new, to
+# main together with the same version in Cargo.toml. This builds the .deb and
+# publishes both. If the version is already out, only its text is changed.
+# It can also be started by hand: Actions, release, Run workflow.
 name: release
 
 on:
+  push:
+    branches: [main]
+    paths: ['docs/releases/v*.md']
   workflow_dispatch:
 
 permissions:
@@ -12,7 +16,7 @@ permissions:
 concurrency: release
 
 jobs:
-  deb:
+  release:
     if: github.ref == 'refs/heads/main'
     # The oldest system that the package is for: it is built against its libraries.
     runs-on: ubuntu-24.04
@@ -28,26 +32,33 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          test -s "docs/releases/$version.md" || { echo "::error::docs/releases/$version.md is missing"; exit 1; }
-          if gh release view "v$version" >/dev/null 2>&1; then
-              echo "::error::v$version is already released: raise the version in Cargo.toml"
-              exit 1
-          fi
+          notes=docs/releases/v$version.md
+          test -s "$notes" || { echo "::error::$notes is missing"; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          if gh release view "v$version" >/dev/null 2>&1; then
+              gh release edit "v$version" --notes-file "$notes"
+          else
+              echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Libraries
+        if: steps.version.outputs.new
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev dpkg-dev
       - name: Rust
+        if: steps.version.outputs.new
         run: rustup toolchain install stable --profile minimal && rustup default stable
       - name: Build
+        if: steps.version.outputs.new
         run: tools/deb.sh
       - name: Install and start
+        if: steps.version.outputs.new
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           sudo apt-get install -y ./target/deb/*.deb
           test "$(loriner --version)" = "loriner $VERSION"
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
       - name: Publish
-        run: gh release create "v$VERSION" target/deb/*.deb --target "$GITHUB_SHA" --title "Loriner $VERSION" --notes-file "docs/releases/$VERSION.md"
+        if: steps.version.outputs.new
         env:
           VERSION: ${{ steps.version.outputs.version }}
           GH_TOKEN: ${{ github.token }}
+        run: gh release create "v$VERSION" target/deb/*.deb --target "$GITHUB_SHA" --title "Loriner $VERSION" --notes-file "docs/releases/v$VERSION.md"
