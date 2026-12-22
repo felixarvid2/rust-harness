@@ -900,14 +900,19 @@ pub fn image(path: &Path) -> Result<crate::event::Image, String> {
     }
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    image_of(&bytes).ok_or_else(|| format!("{}: only PNG, JPEG, GIF and WebP", path.display()))
+}
+
+/// The same for one that is not a file: pasted.
+pub fn image_of(bytes: &[u8]) -> Option<crate::event::Image> {
     let media = match bytes.get(..12) {
         Some([0x89, b'P', b'N', b'G', ..]) => "image/png",
         Some([0xff, 0xd8, 0xff, ..]) => "image/jpeg",
         Some([b'G', b'I', b'F', b'8', ..]) => "image/gif",
         Some([b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P']) => "image/webp",
-        _ => return Err(format!("{}: only PNG, JPEG, GIF and WebP", path.display())),
+        _ => return None,
     };
-    Ok(crate::event::Image { media: media.into(), base64: base64(&bytes) })
+    Some(crate::event::Image { media: media.into(), base64: base64(bytes) })
 }
 
 fn base64(bytes: &[u8]) -> String {

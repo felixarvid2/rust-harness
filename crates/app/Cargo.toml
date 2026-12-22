@@ -20,4 +20,4 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"
 git = "https://github.com/pop-os/libcosmic"
 rev = "be7937d5c2495d002311709d0e68c3f8f845265a"
 default-features = false
-features = ["dbus-config", "markdown", "tokio", "wayland", "winit", "x11"]
+features = ["dbus-config", "markdown", "multi-window", "tokio", "wayland", "winit", "x11", "xdg-portal"]
