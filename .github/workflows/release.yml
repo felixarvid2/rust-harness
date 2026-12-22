@@ -1,0 +1,53 @@
+# Build the .deb and publish it as a release. Started by hand: Actions, release,
+# Run workflow. The version is the one in Cargo.toml, and what is new is told in
+# docs/releases/VERSION.md.
+name: release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: release
+
+jobs:
+  deb:
+    if: github.ref == 'refs/heads/main'
+    # The oldest system that the package is for: it is built against its libraries.
+    runs-on: ubuntu-24.04
+    steps:
+      # Pinned to a commit, not a tag, so a moved tag cannot change what runs.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          # The build runs code from many packages, and needs no way in here.
+          persist-credentials: false
+      - name: Version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          test -s "docs/releases/$version.md" || { echo "::error::docs/releases/$version.md is missing"; exit 1; }
+          if gh release view "v$version" >/dev/null 2>&1; then
+              echo "::error::v$version is already released: raise the version in Cargo.toml"
+              exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Libraries
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev dpkg-dev
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Build
+        run: tools/deb.sh
+      - name: Install and start
+        run: |
+          sudo apt-get install -y ./target/deb/*.deb
+          test "$(loriner --version)" = "loriner $VERSION"
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+      - name: Publish
+        run: gh release create "v$VERSION" target/deb/*.deb --target "$GITHUB_SHA" --title "Loriner $VERSION" --notes-file "docs/releases/$VERSION.md"
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
