@@ -23,6 +23,16 @@ En AI-agent för Linux, skriven i Rust, med en egen app. Du väljer en mapp och 
 
 ## Installera
 
+På Pop!_OS och Ubuntu 24.04, Debian 13, och senare: ladda ner `.deb`-filen från [versionerna](https://github.com/felixarvid2/rust-harness/releases/latest), och i mappen där den ligger:
+
+```bash
+sudo apt install ./loriner_*_amd64.deb
+```
+
+I LFS-bygget: `sudo lpkg install loriner`.
+
+### Från källkoden
+
 Rust 1.93 eller senare och `libxkbcommon` behövs.
 
 ```bash
@@ -36,7 +46,7 @@ sudo install -Dm644 crates/app/data/io.github.felixarvid2.Loriner.metainfo.xml -
 sudo install -Dm644 crates/app/data/io.github.felixarvid2.Loriner.svg -t /usr/local/share/icons/hicolor/scalable/apps
 ```
 
-I LFS-bygget: `sudo lpkg install loriner`.
+`tools/deb.sh` gör `.deb`-filen, i `target/deb`.
 
 Appen använder COSMIC:s verktygslåda och följer skrivbordets tema. Den går under Wayland och X11 (där behövs `libxkbcommon-x11`). Fönstret ritas av processorn, så grafikkortet får sova.
 
