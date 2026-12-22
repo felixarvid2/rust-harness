@@ -150,4 +150,6 @@ Nycklar läses också ur miljön (`DEEPSEEK_API_KEY` och så vidare). `AGENTS.md
 cargo test --workspace
 ```
 
+En ny version: höj versionen i `Cargo.toml` och berätta vad som är nytt i `docs/releases/vX.Y.Z.md`. När båda är ihopslagna till `main` byggs och publiceras `.deb`-filen.
+
 Licens: MIT.

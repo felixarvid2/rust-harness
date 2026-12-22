@@ -150,4 +150,6 @@ Keys are also read from the environment (`DEEPSEEK_API_KEY` and so on). An `AGEN
 cargo test --workspace
 ```
 
+A release: raise the version in `Cargo.toml` and tell what is new in `docs/releases/vX.Y.Z.md`. When both are merged to `main`, the `.deb` is built and published.
+
 Licence: MIT.
