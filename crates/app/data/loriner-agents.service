@@ -1,0 +1,12 @@
+[Unit]
+Description=Loriner's standing agents
+Documentation=https://github.com/felixarvid2/rust-harness
+
+[Service]
+ExecStart=/usr/bin/loriner agents serve
+Restart=on-failure
+RestartSec=10
+Nice=5
+
+[Install]
+WantedBy=default.target

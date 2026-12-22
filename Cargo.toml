@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/felixarvid2/rust-harness"
+
+[profile.release]
+opt-level = 3
+panic = "abort"
+lto = "thin"
+strip = true
+
+# Dependencies are optimised in debug builds too: the window is drawn by the
+# CPU, and an unoptimised renderer is too slow to try anything in.
+[profile.dev.package."*"]
+opt-level = 2
+debug = false

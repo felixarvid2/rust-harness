@@ -1,0 +1,29 @@
+# Build, test and lint on every pull request and on main.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      # Pinned to a commit, not a tag, so a moved tag cannot change what runs.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - name: Libraries
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev desktop-file-utils appstream
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --workspace --locked
+      - name: Desktop files
+        run: |
+          desktop-file-validate crates/app/data/io.github.felixarvid2.Loriner.desktop
+          appstreamcli validate --no-net crates/app/data/io.github.felixarvid2.Loriner.metainfo.xml

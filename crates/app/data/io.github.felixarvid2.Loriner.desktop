@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Loriner
+GenericName=AI Agent
+GenericName[sv]=AI-agent
+Comment=Let an AI model work in a folder: read, write and run
+Comment[sv]=Låt en AI-modell arbeta i en mapp: läsa, skriva och köra
+Exec=loriner %f
+Icon=io.github.felixarvid2.Loriner
+Terminal=false
+Categories=Development;
+Keywords=AI;agent;chat;code;Claude;Codex;Gemini;DeepSeek;
+Keywords[sv]=AI;agent;chatt;kod;Claude;Codex;Gemini;DeepSeek;
+StartupNotify=true
+StartupWMClass=io.github.felixarvid2.Loriner

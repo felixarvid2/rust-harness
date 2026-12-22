@@ -1,0 +1,254 @@
+//! Whole conversations with a pretend model (tools/fake_llm.py), in each of
+//! the four protocols.
+
+use std::{
+    io::{BufRead, BufReader},
+    path::Path,
+    process::{Child, Command, Stdio},
+    time::Duration,
+};
+
+use loriner_core::{
+    config::Config,
+    engine::{self, Choice, Secret, Source},
+    event::{self, Command as Do, Event},
+    models,
+    permission::Mode,
+    providers::{Provider, Wire},
+    session::Session,
+    transcript::{Entry, State},
+    wire::Effort,
+};
+
+struct Fake {
+    child: Child,
+    port: u16,
+    log: tempfile::TempDir,
+}
+
+impl Drop for Fake {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn fake() -> Fake {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/fake_llm.py");
+    let log = tempfile::tempdir().unwrap();
+    let mut child = Command::new("python3")
+        .arg(script)
+        .args(["0", "-d"])
+        .arg(log.path().join("log.jsonl"))
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("python3");
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    Fake { child, port: line.trim().parse().expect("a port"), log }
+}
+
+impl Fake {
+    fn source(&self, wire: Wire) -> Source {
+        let provider = Provider {
+            id: "fake".into(),
+            name: "Fake".into(),
+            wire,
+            base: format!("http://127.0.0.1:{}/{}", self.port, if wire == Wire::Gemini { "v1beta" } else { "v1" }),
+            env: vec![],
+            key_page: None,
+            local: true,
+            custom: true,
+        };
+        Source { provider, key: Some(Secret("k".into())), model: models::guess("fake", "fake-large") }
+    }
+
+    /// What was sent, request by request.
+    fn requests(&self) -> Vec<serde_json::Value> {
+        let text = std::fs::read_to_string(self.log.path().join("log.jsonl")).unwrap_or_default();
+        text.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+}
+
+/// Runs one question to its end, with the same answer to all of its own.
+async fn turn(s: &mut Session, h: &Talk, text: &str, source: Source, answer: event::Choice) -> usize {
+    let p = s.ask(text.into(), vec![], Some(source), &Config::default()).unwrap();
+    h.0.send(Do::Prompt(Box::new(p)));
+    let mut asked = 0;
+    let mut rx = h.1.lock().await;
+    loop {
+        let e = tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.expect("in time").expect("an event");
+        if let Event::Ask(a) = &e {
+            asked += 1;
+            h.0.send(Do::Answer { id: a.id.clone(), choice: answer });
+        }
+        s.apply(&e).unwrap();
+        if matches!(e, Event::Done | Event::Failed(_) | Event::Stopped) {
+            return asked;
+        }
+    }
+}
+
+struct Talk(engine::Handle, tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<Event>>);
+
+fn talk() -> Talk {
+    let (h, rx) = engine::spawn("own");
+    Talk(h, tokio::sync::Mutex::new(rx))
+}
+
+fn session(dir: &Path, mode: Mode) -> Session {
+    Session::new(dir.to_path_buf(), Choice { effort: Effort::High, ..Choice::new("fake", "fake-large") }, mode)
+}
+
+/// Everything of the user's goes to a folder of its own.
+fn home() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let dir = tempfile::tempdir().unwrap().keep();
+        // SAFETY: before anything else in this program looks at them.
+        unsafe {
+            std::env::set_var("HOME", &dir);
+            for k in ["XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"] {
+                std::env::remove_var(k);
+            }
+        }
+    });
+}
+
+async fn whole(wire: Wire) {
+    home();
+    let fake = fake();
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(dir.path(), Mode::Ask);
+    let t = talk();
+    let list = models::fetch(&fake.source(wire).provider, Some("k")).await.unwrap();
+    assert!(list.iter().any(|m| m.id == "fake-large"), "{list:?}");
+
+    // A tool, with a question, and the answer after it.
+    assert_eq!(turn(&mut s, &t, "run: echo hej > a.txt; cat a.txt", fake.source(wire), event::Choice::Once).await, 1);
+    let e = &s.transcript.entries;
+    assert!(
+        e.iter().any(|e| matches!(e, Entry::Tool { state: State::Ok, output, .. } if output == "hej\n")),
+        "{wire:?}: {e:#?}"
+    );
+    assert!(e.iter().any(|e| matches!(e, Entry::Text(t) if t.contains("Klart"))), "{e:#?}");
+    assert!(matches!(e.last(), Some(Entry::End { usage, .. }) if usage.input > 0 && usage.output > 0), "{e:#?}");
+
+    // Again, but the user says no: the file stays as it is.
+    assert_eq!(turn(&mut s, &t, "write: a.txt", fake.source(wire), event::Choice::Deny).await, 0, "not read, so not asked");
+    assert_eq!(turn(&mut s, &t, "write: b.txt", fake.source(wire), event::Choice::Deny).await, 1);
+    assert!(!dir.path().join("b.txt").exists());
+    s.meta.mode = Mode::Edits;
+    assert_eq!(turn(&mut s, &t, "write: b.txt", fake.source(wire), event::Choice::Deny).await, 0);
+    assert!(dir.path().join("b.txt").exists());
+    assert_eq!(s.changed_files().len(), 1);
+
+    // Each request is the one before it with something added at the end.
+    let all = fake.requests();
+    let key = match wire {
+        Wire::Gemini => "contents",
+        Wire::Responses => "input",
+        _ => "messages",
+    };
+    let list = |v: &serde_json::Value| -> Vec<String> {
+        let clean = |m: &serde_json::Value| {
+            let mut m = m.clone();
+            for c in m["content"].as_array_mut().into_iter().flatten() {
+                c.as_object_mut().map(|o| o.remove("cache_control"));
+            }
+            m.to_string()
+        };
+        v["body"][key].as_array().into_iter().flatten().map(clean).collect()
+    };
+    let asked: Vec<Vec<String>> = all.iter().map(list).filter(|l| !l.is_empty()).collect();
+    assert_eq!(asked.len(), 8);
+    for w in asked.windows(2) {
+        assert_eq!(w[0][..], w[1][..w[0].len()], "{wire:?}");
+    }
+    loriner_core::session::delete(&s.meta.id).unwrap();
+}
+
+#[tokio::test]
+async fn chat() {
+    whole(Wire::Chat).await;
+}
+
+#[tokio::test]
+async fn responses() {
+    whole(Wire::Responses).await;
+}
+
+#[tokio::test]
+async fn anthropic() {
+    whole(Wire::Anthropic).await;
+}
+
+#[tokio::test]
+async fn gemini() {
+    whole(Wire::Gemini).await;
+}
+
+#[tokio::test]
+async fn stopped_and_gone_on_with() {
+    home();
+    let fake = fake();
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(dir.path(), Mode::Auto);
+    let t = talk();
+    let source = || fake.source(Wire::Anthropic);
+    let p = s.ask("run: echo börjar; sleep 20".into(), vec![], Some(source()), &Config::default()).unwrap();
+    t.0.send(Do::Prompt(Box::new(p)));
+    let began = std::time::Instant::now();
+    let mut rx = t.1.lock().await;
+    loop {
+        let e = rx.recv().await.unwrap();
+        s.apply(&e).unwrap();
+        match e {
+            Event::ToolOutput { .. } => t.0.send(Do::Cancel),
+            Event::Stopped => break,
+            _ => {}
+        }
+    }
+    drop(rx);
+    assert!(began.elapsed() < Duration::from_secs(10));
+    assert!(s.transcript.entries.iter().any(|e| matches!(e, Entry::Tool { state: State::Stopped, .. })));
+    // The call that was stopped has an answer when the conversation goes on,
+    // and so it does after having been read from disk again.
+    let mut s = Session::load(&s.meta.id).unwrap();
+    turn(&mut s, &t, "hej", source(), event::Choice::Deny).await;
+    let last = fake.requests().pop().unwrap();
+    let text = last["body"]["messages"].to_string();
+    assert!(text.contains("tool_use_id") && text.contains("Stopped by the user"), "{text}");
+    assert!(matches!(s.transcript.entries.last(), Some(Entry::End { stopped: false, .. })));
+    assert!(!s.transcript.entries.iter().any(|e| matches!(e, Entry::Error(_))), "{:?}", s.transcript.entries);
+
+    // And summed up.
+    let p = s.sum_up(Some(source()), &Config::default());
+    t.0.send(Do::Compact(Box::new(p)));
+    let mut rx = t.1.lock().await;
+    let mut summed = false;
+    loop {
+        let e = rx.recv().await.unwrap();
+        s.apply(&e).unwrap();
+        match e {
+            Event::Compacted(m) => summed = m.len() == 1,
+            Event::Done => break,
+            Event::Failed(e) => panic!("{e}"),
+            _ => {}
+        }
+    }
+    assert!(summed);
+}
+
+#[tokio::test]
+async fn a_provider_out_of_order() {
+    home();
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(dir.path(), Mode::Ask);
+    let fake = fake();
+    let mut source = fake.source(Wire::Chat);
+    source.provider.base = format!("http://127.0.0.1:{}/nowhere", fake.port);
+    turn(&mut s, &talk(), "hej", source, event::Choice::Deny).await;
+    let e = &s.transcript.entries;
+    assert!(e.iter().any(|e| matches!(e, Entry::Error(t) if t.contains("404"))), "{e:?}");
+}
