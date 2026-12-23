@@ -24,6 +24,10 @@ use crate::{
 
 const SIDE: f32 = 264.0;
 const PANEL: f32 = 292.0;
+/// More than this is not drawn: everything drawn costs time with every letter.
+const MOST_FILES: usize = 100;
+/// So many conversations at first, and so many more each time they are asked for.
+pub const TALKS: usize = 60;
 
 /// The page with what is beside it.
 pub fn around<'a>(a: &'a App, main: El<'a>) -> El<'a> {
@@ -91,7 +95,8 @@ fn conversations(a: &App) -> El<'_> {
             container(soft(tr("Samtalen samlas här, mapp för mapp.", "Conversations gather here, folder by folder."))).padding([8, 10]),
         );
     }
-    for (folder, metas) in by_folder(&a.metas) {
+    let shown = a.talks.min(a.metas.len());
+    for (folder, metas) in by_folder(&a.metas[..shown]) {
         let new = press(container(icon(Icon::Plus, 14)).center(Length::Fill), QUIET, Message::New(Some(folder.into())))
             .padding(0)
             .width(24)
@@ -108,6 +113,10 @@ fn conversations(a: &App) -> El<'_> {
         for m in metas {
             list = list.push(conversation(a, m));
         }
+    }
+    if shown < a.metas.len() {
+        let label = format!("{} ({})", tr("Visa fler", "Show more"), a.metas.len() - shown);
+        list = list.push(container(word(None, label, CHIP, Message::MoreTalks)).padding([8, 0]).center_x(Length::Fill));
     }
     let foot = column![line(Icon::Sliders, tr("Inställningar", "Settings"), false, Message::ShowSettings(Some(Tab::Accounts)))].padding([6, 10, 10, 10]);
     column![
@@ -188,24 +197,26 @@ fn panel(a: &App) -> El<'_> {
         }
         all = all.push(card(steps));
     }
-    let files = a.now.session.changed_files();
+    let files = &a.now.files;
     if !files.is_empty() {
         let mut list = column![title(Icon::File, tr("Ändrade filer", "Changed files"), files.len().to_string())].spacing(4);
-        for f in files {
-            let (plus, minus) = count_lines(&loriner_core::tools::diff(&f));
+        for f in files.iter().take(MOST_FILES) {
             let path = Path::new(&f.path);
             let shown = path.strip_prefix(&a.now.session.meta.cwd).map_or_else(|_| paths::short(path), |p| p.display().to_string());
             let undo = (!a.now.busy()).then(|| Message::PutBack(f.path.clone()));
             list = list.push(
                 row![
                     tip(one_end(text::body(shown)).width(Length::Fill), f.path.clone()),
-                    painted(text::caption(format!("+{plus}")), in_good),
-                    painted(text::caption(format!("−{minus}")), in_bad),
+                    painted(text::caption(format!("+{}", f.plus)), in_good),
+                    painted(text::caption(format!("−{}", f.minus)), in_bad),
                     sign(Icon::Undo, tr("Återställ filen", "Put the file back"), QUIET, undo),
                 ]
                 .spacing(7)
                 .align_y(Alignment::Center),
             );
+        }
+        if files.len() > MOST_FILES {
+            list = list.push(soft(format!("… {} {}", files.len() - MOST_FILES, tr("till", "more"))));
         }
         all = all.push(card(list));
     }
@@ -214,12 +225,6 @@ fn panel(a: &App) -> El<'_> {
 
 fn title<'a>(i: Icon, name: &'a str, about: String) -> El<'a> {
     row![colored(i, 15, soft_ink), text::heading(name).width(Length::Fill), soft(about)].spacing(8).align_y(Alignment::Center).into()
-}
-
-/// The lines that came and went in a unified diff.
-pub fn count_lines(diff: &str) -> (usize, usize) {
-    let lines = || diff.lines().filter(|l| !l.starts_with("+++") && !l.starts_with("---"));
-    (lines().filter(|l| l.starts_with('+')).count(), lines().filter(|l| l.starts_with('-')).count())
 }
 
 #[cfg(test)]
@@ -239,10 +244,5 @@ mod tests {
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].0, Path::new("/a"));
         assert_eq!(all[0].1.iter().map(|m| m.title.as_str()).collect::<Vec<_>>(), ["1", "3"]);
-    }
-
-    #[test]
-    fn lines_of_a_diff() {
-        assert_eq!(count_lines("--- a\n+++ b\n@@ -1 +1,2 @@\n-x\n+y\n+z\n w\n"), (2, 1));
     }
 }

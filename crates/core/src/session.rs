@@ -2,7 +2,7 @@
 //! end as things happen, and ID.json holds what the list shows.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap, hash_map},
     fs,
     io::Write,
     os::unix::fs::OpenOptionsExt,
@@ -62,6 +62,45 @@ pub enum How {
     /// It had nothing to say.
     Quiet,
     Failed,
+}
+
+/// A file that the conversation has changed. The files can be large, so this
+/// only points at them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Touched<'a> {
+    pub path: &'a str,
+    pub before: Option<&'a str>,
+    pub after: &'a str,
+}
+
+impl Touched<'_> {
+    fn whole(&self) -> Change {
+        Change { path: self.path.into(), before: self.before.map(str::to_string), after: self.after.into() }
+    }
+}
+
+/// Each line of a saved conversation. A long one is read by several threads.
+fn records(text: &[u8]) -> Vec<Record> {
+    let read = |part: &[u8]| -> Vec<Record> {
+        part.split(|b| *b == b'\n').filter_map(|l| serde_json::from_slice(l).ok()).collect()
+    };
+    let many = std::thread::available_parallelism().map_or(1, usize::from).min(1 + text.len() / (512 << 10)).min(8);
+    if many < 2 {
+        return read(text);
+    }
+    let mut parts = Vec::new();
+    let mut rest = text;
+    for left in (1..=many).rev() {
+        let half = rest.len() / left;
+        let end = memchr::memchr(b'\n', &rest[half..]).map_or(rest.len(), |i| half + i + 1);
+        let (part, after) = rest.split_at(end);
+        parts.push(part);
+        rest = after;
+    }
+    std::thread::scope(|s| {
+        let all: Vec<_> = parts.into_iter().map(|p| s.spawn(move || read(p))).collect();
+        all.into_iter().flat_map(|t| t.join().unwrap_or_default()).collect()
+    })
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -173,7 +212,7 @@ impl Session {
         let mut s = Self::new_in(folder, meta.cwd.clone(), meta.choice.clone(), meta.mode);
         s.meta = meta;
         // A line cut short by a crash is passed over.
-        for r in text.split(|b| *b == b'\n').filter_map(|l| serde_json::from_slice::<Record>(l).ok()) {
+        for r in records(&text) {
             match r {
                 Record::Entry(mut e) => {
                     if let Entry::Tool { state: s @ State::Running, .. } = &mut e {
@@ -342,22 +381,26 @@ impl Session {
     }
 
     /// Each changed file once: as it was at first, and as it is now.
-    pub fn changed_files(&self) -> Vec<Change> {
-        let mut all: Vec<Change> = Vec::new();
+    pub fn changed_files(&self) -> Vec<Touched<'_>> {
+        let mut all: Vec<Touched> = Vec::new();
+        let mut at: HashMap<&str, usize> = HashMap::new();
         for c in &self.changes {
-            match all.iter_mut().find(|a| a.path == c.path) {
-                Some(a) => a.after.clone_from(&c.after),
-                None => all.push(c.clone()),
+            match at.entry(&c.path) {
+                hash_map::Entry::Occupied(o) => all[*o.get()].after = &c.after,
+                hash_map::Entry::Vacant(v) => {
+                    v.insert(all.len());
+                    all.push(Touched { path: &c.path, before: c.before.as_deref(), after: &c.after });
+                }
             }
         }
-        all.retain(|c| c.before.as_deref() != Some(c.after.as_str()));
+        all.retain(|c| c.before != Some(c.after));
         all
     }
 
     /// Put a file back as it was before the conversation, if nobody else has
     /// changed it since.
     pub fn put_back(&mut self, path: &str) -> Result<(), String> {
-        let c = self.changed_files().into_iter().find(|c| c.path == path).ok_or("no such change")?;
+        let c = self.changed_files().into_iter().find(|c| c.path == path).ok_or("no such change")?.whole();
         let changed = || tr("filen har ändrats av någon annan sedan dess", "the file has been changed by someone else since").to_string();
         let there = fs::read_to_string(path).map_err(|_| changed())?;
         if there != c.after {
@@ -447,6 +490,20 @@ mod tests {
         s.meta.choice = Choice::new("deepseek", "m");
         let missed = s.ask("fyra".into(), vec![], None, &c).unwrap().missed.unwrap();
         assert!(missed.contains("User: tre") && !missed.contains("User: ett"));
+    }
+
+    #[test]
+    fn a_long_one_is_read_in_order() {
+        let mut text = Vec::new();
+        for i in 0..3000 {
+            serde_json::to_writer(&mut text, &Record::System(format!("{i} {}", "x".repeat(1000)))).unwrap();
+            text.push(b'\n');
+        }
+        text.extend_from_slice(b"{\"system\": \"cut sh");
+        let number = |r: &Record| if let Record::System(t) = r { t.split(' ').next().unwrap().parse().unwrap() } else { usize::MAX };
+        let got: Vec<usize> = records(&text).iter().map(number).collect();
+        assert_eq!(got, (0..3000).collect::<Vec<_>>());
+        assert!(records(b"").is_empty());
     }
 
     #[test]

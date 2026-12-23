@@ -13,6 +13,7 @@ use loriner_core::{
     engine::{self, Handle, Source},
     event::{Choice, Command, Event, Image},
     session::Session,
+    tools::count_lines,
     transcript::Entry,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -36,8 +37,22 @@ impl Drop for Engine {
     }
 }
 
-/// An answer's text made ready to be drawn, and how much of it.
-pub type Shown = Option<(markdown::Content, usize)>;
+/// What an entry needs to be drawn and that is too slow to find out each time.
+#[derive(Default)]
+pub enum Shown {
+    #[default]
+    Nothing,
+    /// An answer's text, and how much of it has been read.
+    Text(markdown::Content, usize),
+    /// The lines that came and went.
+    Lines(usize, usize),
+}
+
+pub struct File {
+    pub path: String,
+    pub plus: usize,
+    pub minus: usize,
+}
 
 pub struct Live {
     pub session: Session,
@@ -55,6 +70,9 @@ pub struct Live {
     pub next: Option<String>,
     /// The height of the window onto the conversation, and of all of it.
     pub heights: (f32, f32),
+    /// The files that the conversation has changed. Counting their lines takes
+    /// time, so it is done when they change and not when they are drawn.
+    pub files: Vec<File>,
     /// An answer came while something else was on the screen.
     pub unseen: bool,
     engine: Option<Engine>,
@@ -74,11 +92,13 @@ impl Live {
             images: Vec::new(),
             next: None,
             heights: (0.0, 0.0),
+            files: Vec::new(),
             unseen: false,
             engine: None,
             turn: 0,
         };
         l.prepare();
+        l.count(None);
         l
     }
 
@@ -122,6 +142,22 @@ impl Live {
     pub fn renew(&mut self, session: Session) {
         self.session = session;
         self.prepare();
+        self.count(None);
+    }
+
+    /// Look at the changed files again: all of them, or only these.
+    pub fn count(&mut self, only: Option<&[&str]>) {
+        let mut old = std::mem::take(&mut self.files);
+        for f in self.session.changed_files() {
+            let known = old.iter().position(|o| o.path == f.path).map(|i| old.swap_remove(i));
+            self.files.push(match known {
+                Some(k) if only.is_some_and(|o| !o.contains(&f.path)) => k,
+                _ => {
+                    let (plus, minus) = count_lines(f.before.unwrap_or_default(), f.after);
+                    File { path: f.path.into(), plus, minus }
+                }
+            });
+        }
     }
 
     pub fn earlier(&mut self) {
@@ -132,16 +168,21 @@ impl Live {
     /// Make what is on the screen ready to be drawn.
     fn prepare(&mut self) {
         let entries = &self.session.transcript.entries;
-        self.shown.resize_with(entries.len(), || None);
+        self.shown.resize_with(entries.len(), Shown::default);
         for (i, e) in entries.iter().enumerate().skip(self.from) {
-            let Entry::Text(t) = e else { continue };
-            match &mut self.shown[i] {
-                Some((c, n)) if *n < t.len() => {
-                    c.push_str(&t[*n..]);
-                    *n = t.len();
+            match (e, &mut self.shown[i]) {
+                (Entry::Text(t), Shown::Text(c, n)) => {
+                    if *n < t.len() {
+                        c.push_str(&t[*n..]);
+                        *n = t.len();
+                    }
                 }
-                Some(_) => {}
-                none => *none = Some((markdown::Content::parse(t), t.len())),
+                (Entry::Text(t), new) => *new = Shown::Text(markdown::Content::parse(t), t.len()),
+                (Entry::Tool { diff: Some(d), .. }, new @ Shown::Nothing) => {
+                    let (plus, minus) = crate::chat::count_lines(d);
+                    *new = Shown::Lines(plus, minus);
+                }
+                _ => {}
             }
         }
     }
@@ -206,6 +247,10 @@ impl Live {
             }
         }
         self.prepare();
+        let touched: Vec<&str> = events.iter().filter_map(|e| if let Event::Changed(c) = e { Some(c.path.as_str()) } else { None }).collect();
+        if !touched.is_empty() {
+            self.count(Some(&touched));
+        }
         problem
     }
 
@@ -279,7 +324,7 @@ mod tests {
         l.prepare();
         l.session.transcript.apply(&Event::Text(" ord\n\nTvå".into()));
         l.prepare();
-        let (c, n) = l.shown[1].as_ref().unwrap();
+        let Shown::Text(c, n) = &l.shown[1] else { panic!() };
         assert_eq!((c.items().len(), *n), (2, "# Ett ord\n\nTvå".len()));
         assert_eq!(l.take(7, &[Event::Done]), Ok(false));
         assert!(l.busy());

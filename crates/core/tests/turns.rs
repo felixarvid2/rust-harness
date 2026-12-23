@@ -241,6 +241,21 @@ async fn stopped_and_gone_on_with() {
 }
 
 #[tokio::test]
+async fn a_forgotten_file_is_written_after_all() {
+    home();
+    let fake = fake();
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(dir.path(), Mode::Edits);
+    turn(&mut s, &talk(), "forget svar.txt", fake.source(Wire::Chat), event::Choice::Deny).await;
+    assert_eq!(std::fs::read_to_string(dir.path().join("svar.txt")).unwrap(), "42\n");
+    // Said to the model, and not shown as if the user had said it.
+    let users = s.transcript.entries.iter().filter(|e| matches!(e, Entry::User { .. })).count();
+    assert_eq!(users, 1);
+    let last = fake.requests().pop().unwrap()["body"].to_string();
+    assert_eq!(last.matches("<check>").count(), 1, "{last}");
+}
+
+#[tokio::test]
 async fn a_provider_out_of_order() {
     home();
     let dir = tempfile::tempdir().unwrap();

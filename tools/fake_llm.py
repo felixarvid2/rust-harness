@@ -15,6 +15,7 @@ What it does depends on the last thing the user wrote:
     "slow"         answers with many small pieces, slowly
     "say: TEXT"    answers with TEXT
     "call: N JSON" calls the tool N with JSON, then says it is done
+    "forget"       looks around, and then has to be reminded of the file
 anything else      answers with some Markdown
 """
 import json, sys, time
@@ -33,6 +34,10 @@ def text_of(content):
 
 def decide(user, after_tool, tools):
     """-> (thinking, text, tool call or None)"""
+    if user.startswith("<check>The request names"):
+        if after_tool:
+            return "", "Klart: nu finns filen.", None
+        return "", "", ("write", {"path": "svar.txt", "content": "42\n"})
     if after_tool:
         return "", "Klart: verktyget har körts.", None
     last = user.strip().splitlines()[-1] if user.strip() else ""
@@ -63,6 +68,8 @@ def decide(user, after_tool, tools):
         name, args = last[6:].split(" ", 1)
         if name := next((t for t in tools if t == name or t.endswith("__" + name)), None):
             return "", "", (name, json.loads(args))
+    if last.startswith("forget"):
+        return "", "", ("ls", {})
     if last == "slow":
         return "Funderar.", "ord " * 60, None
     return "Användaren vill ha ett svar.", ANSWER, None

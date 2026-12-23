@@ -17,6 +17,7 @@ use crate::{
     engine::{Out, Prompt, Source},
     event::{Ask, Choice, Event, Kind, Tool, Usage},
     mcp,
+    nudge::{DENIED, Shoulder},
     permission::{Access, Rules, Verdict},
     prompt,
     tools::{self, Action, Outcome, Seen},
@@ -26,8 +27,11 @@ use crate::{
 
 /// How full the model's memory may be before the conversation is summed up.
 const FULL: f64 = 0.8;
+/// The latest part of it that is left as it is when the rest is thinned out.
+const FRESH: f64 = 0.25;
+/// Less than this is not worth taking out.
+const BULKY: usize = 1500;
 const HELPER_ROUNDS: usize = 40;
-const DENIED: &str = "The user said no to this. Do not do it in another way: ask what they want, or go on without it.";
 
 #[derive(Default)]
 pub struct Own {
@@ -73,7 +77,7 @@ impl Own {
         let first = Msg { role: Role::User, parts, from: None };
         out.send(Event::History(vec![first.clone()]));
         history.push(first);
-        let run = Run { own: self, p, source, out, system, specs, helper: None };
+        let run = Run { own: self, p, source, out, system, specs, helper: None, shoulder: Shoulder::default() };
         run.go(history).await.map(|_| ())
     }
 
@@ -93,7 +97,7 @@ impl Own {
         }
         let system = p.system.clone().unwrap_or_else(|| begin(p));
         let specs = self.specs(p);
-        let run = Run { own: self, p, source, out, system, specs, helper: None };
+        let run = Run { own: self, p, source, out, system, specs, helper: None, shoulder: Shoulder::default() };
         run.sum_up(&p.history).await.map(|_| ())
     }
 
@@ -159,6 +163,7 @@ struct Run<'a> {
     specs: Vec<Spec>,
     /// The call that this helper works for. None: the user's own agent.
     helper: Option<String>,
+    shoulder: Shoulder,
 }
 
 impl Run<'_> {
@@ -173,7 +178,7 @@ impl Run<'_> {
             let reply = match self.ask(&history, &self.specs).await {
                 Err(e) if wire::is_too_long(&e) && !squeezed && self.helper.is_none() => {
                     squeezed = true;
-                    history = self.sum_up(&history).await?;
+                    history = self.make_room(history).await?;
                     continue;
                 }
                 r => r?,
@@ -198,8 +203,26 @@ impl Run<'_> {
                 .collect();
             self.keep(&mut history, reply.msg);
             if calls.is_empty() {
+                let more = if reply.stop == Stop::Length {
+                    self.shoulder.cut()
+                } else if text.trim().is_empty() {
+                    self.shoulder.silent()
+                } else if self.helper.is_none() {
+                    let can_run = self.specs.iter().any(|s| s.name == "bash");
+                    self.shoulder.before_the_end(&self.p.text, &self.p.cwd, self.p.mode, can_run)
+                } else {
+                    None
+                };
+                if let Some(more) = more {
+                    // The words that follow are a paragraph of their own.
+                    self.say(Event::Text(String::new()));
+                    self.keep(&mut history, Msg::user(more));
+                    continue;
+                }
                 if reply.stop == Stop::Length {
                     self.say(Event::Notice(tr("svaret blev för långt och kapades", "the answer was too long and was cut").into()));
+                } else if text.trim().is_empty() && self.helper.is_none() {
+                    return Err(tr("modellen sade ingenting", "the model said nothing").into());
                 }
                 return Ok(text);
             }
@@ -219,7 +242,7 @@ impl Run<'_> {
             }
             let used = reply.usage.input + reply.usage.output;
             if self.helper.is_none() && self.source.model.window.is_some_and(|w| used as f64 > w as f64 * FULL) {
-                history = self.sum_up(&history).await?;
+                history = self.make_room(history).await?;
             }
         }
         unreachable!()
@@ -241,7 +264,13 @@ impl Run<'_> {
             self.own.half.lock().unwrap().text.clear();
         }
         let mut on = |d: Delta| match d {
-            Delta::Retry(why) => self.out.send(Event::Notice(format!("{} ({why})", tr("försöker igen", "trying again")))),
+            Delta::Retry(why) => {
+                if mine {
+                    // What was said before the break is said again.
+                    self.own.half.lock().unwrap().text.clear();
+                }
+                self.out.send(Event::Notice(format!("{} ({why})", tr("försöker igen", "trying again"))));
+            }
             Delta::Text(t) if mine => {
                 self.own.half.lock().unwrap().text.push_str(&t);
                 self.out.send(Event::Text(t));
@@ -286,7 +315,9 @@ impl Run<'_> {
             let group = &calls[at..at + many];
             at += many;
             let done = join_all(group.iter().map(|(id, name, args)| async move {
-                let r = result(id, name, &self.one(id, name, args).await);
+                let mut done = self.one(id, name, args).await;
+                self.shoulder.saw(name, args, &mut done);
+                let r = result(id, name, &done);
                 if self.helper.is_none() {
                     self.own.half.lock().unwrap().results.push(r.clone());
                 }
@@ -419,8 +450,26 @@ impl Run<'_> {
             ),
             specs: self.specs.iter().filter(|s| tools::looks(&s.name) || self.own.mcp.knows(&s.name) == Some(true)).cloned().collect(),
             helper: Some(call.into()),
+            shoulder: Shoulder::default(),
         };
         Box::pin(async move { run.go(vec![Msg::user(prompt)]).await })
+    }
+
+    /// Let the model forget what it hardly needs: the files and the outputs
+    /// that it read long ago, and that it can get again. Only where that is
+    /// not enough is all of it summed up, since a summary loses more.
+    async fn make_room(&self, history: Vec<Msg>) -> Result<Vec<Msg>, String> {
+        let window = self.source.model.window.unwrap_or(0) as f64;
+        // Four letters to a token, or thereabouts.
+        let fresh = (window * FRESH * 4.0) as usize;
+        match thinner(&history, fresh) {
+            Some((new, freed)) if window > 0.0 && freed as f64 / 4.0 > window * 0.25 => {
+                self.say(Event::Notice(tr("lägger undan gamla utdata för att få plats", "putting old output aside to make room").into()));
+                self.out.send(Event::Compacted(new.clone()));
+                Ok(new)
+            }
+            _ => self.sum_up(&history).await,
+        }
     }
 
     /// A new, shorter conversation in place of this one.
@@ -430,7 +479,7 @@ impl Run<'_> {
         let mut last = unanswered(&long);
         last.push(Part::Text(SUM_UP.into()));
         long.push(Msg { role: Role::User, parts: last, from: None });
-        let quiet = Run { helper: Some(String::new()), specs: self.specs.clone(), system: self.system.clone(), ..*self };
+        let quiet = Run { helper: Some(String::new()), specs: self.specs.clone(), system: self.system.clone(), shoulder: Shoulder::default(), ..*self };
         let reply = match quiet.ask(&long, &self.specs).await {
             // Too long even for that: without most of what the tools said.
             Err(e) if wire::is_too_long(&e) => quiet.ask(&shorter(&long), &self.specs).await,
@@ -460,6 +509,43 @@ Write a summary of this conversation for yourself: it will replace everything ab
 Do not call any tool. Include: what the user wants, with their exact demands; what has been decided and why; what has been done, with \
 the paths of the files changed; what was found out that is needed further on (commands, names, errors and how they were solved); what \
 remains and what was being done right now. Be exact and complete, but leave out what no longer matters.";
+
+fn size(p: &Part) -> usize {
+    match p {
+        Part::Text(t) | Part::Result { text: t, .. } | Part::Thinking { text: t, .. } => t.len(),
+        Part::Call { args, .. } => args.to_string().len(),
+        Part::Image(_) => 6000,
+        Part::Raw(_) => 0,
+    }
+}
+
+/// Without the bulky results, but for the latest ones. Also how many letters
+/// that took away.
+fn thinner(history: &[Msg], fresh: usize) -> Option<(Vec<Msg>, usize)> {
+    let mut held = 0;
+    let from = history.iter().rposition(|m| {
+        held += m.parts.iter().map(size).sum::<usize>();
+        held > fresh
+    })?;
+    let mut freed = 0;
+    let mut new = history.to_vec();
+    for (i, m) in new.iter_mut().enumerate() {
+        for p in m.parts.iter_mut().filter(|_| i <= from) {
+            if let Part::Result { text, .. } = p
+                && text.len() > BULKY
+            {
+                let start = text.char_indices().nth(200).map_or(text.len(), |(i, _)| i);
+                let short = format!("{} …\n(The rest, {} bytes, has been left out to save room. Call the tool again if you need it.)", &text[..start], text.len() - start);
+                freed += text.len().saturating_sub(short.len());
+                *text = short;
+            }
+        }
+        // Signed thoughts belong to the conversation as it was, to the letter.
+        m.parts.retain(|p| !matches!(p, Part::Thinking { signature: Some(_), .. }));
+    }
+    new.retain(|m| !m.parts.is_empty());
+    (freed > 0).then_some((new, freed))
+}
 
 /// Without pictures and thoughts, and with the results cut short.
 fn shorter(history: &[Msg]) -> Vec<Msg> {
@@ -515,6 +601,23 @@ mod tests {
         let missing = unanswered(&history);
         assert!(matches!(&missing[..], [Part::Result { id, failed: true, .. }] if id == "b"));
         assert!(unanswered(&history[..1]).is_empty());
+    }
+
+    #[test]
+    fn thinner_leaves_the_latest() {
+        let result = |id: &str, n: usize| Msg {
+            role: Role::User,
+            parts: vec![Part::Result { id: id.into(), name: "read".into(), text: "å".repeat(n), failed: false }],
+            from: None,
+        };
+        let thought = Part::Thinking { text: "hm".into(), signature: Some("s".into()), field: None };
+        let said = Msg { role: Role::Assistant, parts: vec![thought, Part::Text("x".into())], from: None };
+        let history = [Msg::user("hej"), result("a", 5000), said, result("b", 100), result("c", 5000)];
+        let (new, freed) = thinner(&history, 11_000).unwrap();
+        let len = |i: usize| new[i].parts.iter().map(size).sum::<usize>();
+        assert!(len(1) < 600 && freed > 9000, "{} {freed}", len(1));
+        assert_eq!((len(2), len(3), len(4)), (1, 200, 10_000));
+        assert!(thinner(&history, 50_000).is_none());
     }
 
     #[test]

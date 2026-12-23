@@ -7,6 +7,7 @@ pub fn body(r: &Request<'_>) -> Value {
     let mut input = Vec::new();
     for m in r.msgs {
         let mut content = Vec::new();
+        let mut phase = None;
         for p in &m.parts {
             let user = m.role == Role::User;
             match p {
@@ -14,13 +15,18 @@ pub fn body(r: &Request<'_>) -> Value {
                     content.push(json!({"type": if user { "input_text" } else { "output_text" }, "text": t}));
                 }
                 Part::Image(i) => content.push(json!({"type": "input_image", "image_url": data_url(i)})),
+                // Whether the words after it were said on the way or at the end.
+                Part::Raw(v) if r.own(m) && v["type"] == PHASE => {
+                    flush(&mut input, m.role, &mut content, &mut phase);
+                    phase = Some(v["phase"].clone());
+                }
                 Part::Raw(v) if r.own(m) => {
-                    flush(&mut input, m.role, &mut content);
+                    flush(&mut input, m.role, &mut content, &mut phase);
                     input.push(v.clone());
                 }
                 Part::Raw(_) | Part::Thinking { .. } => {}
                 Part::Call { id, name, args, .. } => {
-                    flush(&mut input, m.role, &mut content);
+                    flush(&mut input, m.role, &mut content, &mut phase);
                     input.push(json!({"type": "function_call", "call_id": id, "name": name,
                         "arguments": args.to_string()}));
                 }
@@ -29,7 +35,7 @@ pub fn body(r: &Request<'_>) -> Value {
                 }
             }
         }
-        flush(&mut input, m.role, &mut content);
+        flush(&mut input, m.role, &mut content, &mut phase);
     }
     let mut body = object([
         ("model", json!(r.model)),
@@ -56,10 +62,18 @@ pub fn body(r: &Request<'_>) -> Value {
     Value::Object(body)
 }
 
-fn flush(input: &mut Vec<Value>, role: Role, content: &mut Vec<Value>) {
+/// Our own mark, before the words that it is about.
+const PHASE: &str = "loriner_phase";
+
+fn flush(input: &mut Vec<Value>, role: Role, content: &mut Vec<Value>, phase: &mut Option<Value>) {
     if !content.is_empty() {
         let role = if role == Role::User { "user" } else { "assistant" };
-        input.push(json!({"type": "message", "role": role, "content": std::mem::take(content)}));
+        let mut message = json!({"type": "message", "role": role, "content": std::mem::take(content)});
+        // Without it the model may take what it said on the way for its answer.
+        if let Some(p) = phase.take() {
+            message["phase"] = p;
+        }
+        input.push(message);
     }
 }
 
@@ -94,6 +108,9 @@ impl Read for Reader {
                 let item = &e["item"];
                 match text_of(item, "type") {
                     "message" => {
+                        if item["phase"].is_string() {
+                            self.parts.push(Part::Raw(json!({"type": PHASE, "phase": item["phase"]})));
+                        }
                         for c in item["content"].as_array().into_iter().flatten() {
                             let text = [text_of(c, "text"), text_of(c, "refusal")].concat();
                             self.parts.push(Part::Text(text));

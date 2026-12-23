@@ -150,6 +150,34 @@ Keys are also read from the environment (`DEEPSEEK_API_KEY` and so on). An `AGEN
 cargo test --workspace
 ```
 
+`vendor/iced_tiny_skia` is the part of COSMIC's toolkit that draws the window, made faster; its README tells what is changed.
+
+### Is it any good?
+
+`tools/eval/run.py` gives real models eighteen small jobs, such as finding a bug, renaming through a project or getting something out of a long log, and checks what they did. It runs their commands in a box (`bubblewrap`), and costs what the models cost. Two versions can be compared:
+
+```bash
+python3 tools/eval/run.py -m deepseek/deepseek-v4.1-flash -o new.jsonl
+```
+
+```bash
+python3 tools/eval/run.py --show old.jsonl new.jsonl
+```
+
+What the models stumbled on decided what the engine helps them with. It tells them facts, and does not nag:
+
+- An edit whose lines were copied with line numbers, or with other indentation, is still made. If it cannot be, the answer shows the lines that are nearest.
+- A file that does not parse after a change is said to be so at once.
+- A call with something missing is answered with what was missing.
+- A turn is not over while a file that was asked for is not there, or while changed code has never been run.
+- When the conversation gets too long, old bulky results go first, and only then is it summed up.
+
+The speed of the engine, without a model:
+
+```bash
+cargo run --release -p loriner-core --example speed
+```
+
 A release: raise the version in `Cargo.toml` and tell what is new in `docs/releases/vX.Y.Z.md`. When both are merged to `main`, the `.deb` is built and published.
 
 Licence: MIT.

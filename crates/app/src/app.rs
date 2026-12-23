@@ -88,6 +88,7 @@ pub enum Message {
     Open(String),
     Delete(Option<String>),
     ReallyDelete(String),
+    MoreTalks,
     // what is chosen for it
     Menu(Option<Menu>),
     Folder(PathBuf),
@@ -131,6 +132,8 @@ pub struct App {
     config_broken: bool,
     pub keys: Keys,
     pub metas: Vec<Meta>,
+    /// So many of them are shown.
+    pub talks: usize,
     /// The one on the screen, and others that are open.
     pub now: Live,
     pub others: HashMap<String, Live>,
@@ -540,7 +543,9 @@ impl App {
                 }
             }
             Message::PutBack(path) => {
-                return match self.now.session.put_back(&path) {
+                let done = self.now.session.put_back(&path);
+                self.now.count(Some(&[&path]));
+                return match done {
                     Ok(()) => self.toast(tr("Filen är som den var.", "The file is as it was.")),
                     Err(e) => self.toast(e),
                 };
@@ -564,6 +569,7 @@ impl App {
                     Err(e) => self.problem = Some(e),
                 }
             }
+            Message::MoreTalks => self.talks += side::TALKS,
             Message::Delete(id) => self.deleting = id,
             Message::ReallyDelete(id) => {
                 self.deleting = None;
@@ -826,6 +832,7 @@ impl cosmic::Application for App {
             config_broken: config_error.is_some(),
             keys,
             metas: Vec::new(),
+            talks: side::TALKS,
             now,
             others: HashMap::new(),
             model: None,
