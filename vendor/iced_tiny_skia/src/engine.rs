@@ -792,6 +792,19 @@ fn fill_rounded(
             part.width,
             part.height,
         ) {
+            // One that only touches two columns has nothing between them,
+            // which `fill_rect` does not expect.
+            if part.width < 3.0 {
+                pixels.fill_path(
+                    &tiny_skia::PathBuilder::from_rect(rect),
+                    &plain(color),
+                    tiny_skia::FillRule::Winding,
+                    tiny_skia::Transform::identity(),
+                    None,
+                );
+                return;
+            }
+
             pixels.fill_rect(
                 rect,
                 &plain(color),
