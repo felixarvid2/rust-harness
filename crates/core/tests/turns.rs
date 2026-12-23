@@ -241,18 +241,15 @@ async fn stopped_and_gone_on_with() {
 }
 
 #[tokio::test]
-async fn a_forgotten_file_is_written_after_all() {
+async fn the_last_word_is_the_models() {
     home();
     let fake = fake();
     let dir = tempfile::tempdir().unwrap();
-    let mut s = session(dir.path(), Mode::Edits);
-    turn(&mut s, &talk(), "forget svar.txt", fake.source(Wire::Chat), event::Choice::Deny).await;
-    assert_eq!(std::fs::read_to_string(dir.path().join("svar.txt")).unwrap(), "42\n");
-    // Said to the model, and not shown as if the user had said it.
-    let users = s.transcript.entries.iter().filter(|e| matches!(e, Entry::User { .. })).count();
-    assert_eq!(users, 1);
-    let last = fake.requests().pop().unwrap()["body"].to_string();
-    assert_eq!(last.matches("<check>").count(), 1, "{last}");
+    let mut s = session(dir.path(), Mode::Auto);
+    // A change that was never tried, and a file that was asked for and is not there.
+    turn(&mut s, &talk(), "Write x.txt too.\nwrite: a.py", fake.source(Wire::Chat), event::Choice::Deny).await;
+    assert!(dir.path().join("a.py").exists() && !dir.path().join("x.txt").exists());
+    assert_eq!(fake.requests().iter().filter(|r| r["body"].get("messages").is_some()).count(), 2);
 }
 
 #[tokio::test]

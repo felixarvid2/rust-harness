@@ -164,13 +164,11 @@ python3 tools/eval/run.py -m deepseek/deepseek-v4.1-flash -o ny.jsonl
 python3 tools/eval/run.py --show gammal.jsonl ny.jsonl
 ```
 
-Det modellerna snubblade på fick avgöra vad motorn hjälper dem med. Den säger hur det är, och tjatar inte:
+Motorn är gjord för starka modeller och överlåter arbetet åt dem. Den har en kort instruktion och nio verktyg, den rättar, kommenterar och påminner inte om något, och modellen har sista ordet. Det den ser till är:
 
-- En ändring där raderna kopierats med radnummer eller fel indrag görs ändå. Går det inte visar svaret de rader som är närmast.
-- En fil som inte går att tolka efter en ändring påtalas genast.
-- Ett anrop där något saknas får veta vad som saknades.
-- Turen är inte slut medan en fil som efterfrågats saknas, eller medan ändrad kod aldrig har körts.
-- Blir samtalet för långt försvinner gamla stora resultat först, och först därefter sammanfattas det.
+- Dina filer och din dator: vad som kräver ditt ja, och att en fil inte skrivs över oläst.
+- Att varje leverantör får samtalet på det sätt den vill ha det.
+- Plats: blir samtalet för långt försvinner gamla stora resultat först, och först därefter sammanfattas det.
 
 Motorns fart, utan modell:
 

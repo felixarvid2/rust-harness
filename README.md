@@ -164,13 +164,11 @@ python3 tools/eval/run.py -m deepseek/deepseek-v4.1-flash -o new.jsonl
 python3 tools/eval/run.py --show old.jsonl new.jsonl
 ```
 
-What the models stumbled on decided what the engine helps them with. It tells them facts, and does not nag:
+The engine is made for strong models, and leaves the work to them. It has a short instruction and nine tools, does not correct, comment on or remind of anything, and the model has the last word. What it does see to:
 
-- An edit whose lines were copied with line numbers, or with other indentation, is still made. If it cannot be, the answer shows the lines that are nearest.
-- A file that does not parse after a change is said to be so at once.
-- A call with something missing is answered with what was missing.
-- A turn is not over while a file that was asked for is not there, or while changed code has never been run.
-- When the conversation gets too long, old bulky results go first, and only then is it summed up.
+- Your files and your computer: what needs your yes, and that a file is not written over unread.
+- That each provider gets the conversation the way it wants it.
+- Room: when the conversation gets too long, old bulky results go first, and only then is it summed up.
 
 The speed of the engine, without a model:
 
