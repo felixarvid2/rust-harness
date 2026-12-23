@@ -249,6 +249,8 @@ async fn follow(mut c: Command, steps: Steps, mut code: mpsc::UnboundedReceiver<
             Some(c) = code.recv() => {
                 let _ = stdin.write_all(format!("{}\n", c.trim()).as_bytes()).await;
                 let _ = stdin.flush().await;
+                // In a terminal the line of the question ends here.
+                all.push('\n');
                 continue;
             }
         };
@@ -343,9 +345,15 @@ mod tests {
         c.args(["-c", "echo 'https://a.se/?x'; printf 'Paste the code: '; read c; [ $c = 123 ] && echo ok || { echo 'Wrong code' >&2; exit 1; }"]);
         let (tx, mut rx) = mpsc::unbounded_channel();
         let (code, codes) = mpsc::unbounded_channel();
-        code.send(" 124 ".into()).unwrap();
-        assert_eq!(follow(c, tx, codes).await, Err("Wrong code".into()));
-        assert_eq!(rx.recv().await, Some(Step::Page("https://a.se/?x".into())));
-        assert_eq!(rx.recv().await, Some(Step::Code));
+        // As a person does: the code is typed once it has been asked for.
+        let person = async {
+            assert_eq!(rx.recv().await, Some(Step::Page("https://a.se/?x".into())));
+            assert_eq!(rx.recv().await, Some(Step::Code));
+            code.send(" 124 ".into()).unwrap();
+            [rx.recv().await, rx.recv().await]
+        };
+        let (end, last) = tokio::join!(follow(c, tx, codes), person);
+        assert_eq!(end, Err("Wrong code".into()));
+        assert_eq!(last, ["Paste the code:", "Wrong code"].map(|l| Some(Step::Said(l.into()))));
     }
 }
