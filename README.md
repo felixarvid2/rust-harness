@@ -135,7 +135,7 @@ Loriner asks Linear for news every fifteen seconds, since a computer at home has
 
 ## The browser
 
-An agent has a browser of its own for pages that need JavaScript, a login or a click. It needs Chromium, Chrome, Brave or Edge on the computer, runs without a window, and is started when it is needed. The globe shows what is on its screen. With *Take over* you use it yourself, to sign in or to get past something, and the agent waits until you hand it back.
+An agent has a browser of its own for pages that need JavaScript, a login or a click. It needs Chromium, Chrome, Brave or Edge on the computer (not as a snap, which may not read the profile), runs without a window, and is started when it is needed. The globe shows what is on its screen. With *Take over* you use it yourself, to sign in or to get past something, and the agent waits until you hand it back.
 
 - It never uses your own browser's profile. Each agent has one of its own and the conversations share one; what you sign in to stays there.
 - It asks before it is used, with every step in the question. *Always allow*, or the switch in the agent's settings, is for all pages, also those where it is signed in. What a page says may try to fool it.

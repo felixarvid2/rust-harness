@@ -135,7 +135,7 @@ Loriner frågar Linear efter nytt var femtonde sekund, eftersom en dator hemma i
 
 ## Webbläsaren
 
-En agent har en egen webbläsare för sidor som kräver JavaScript, inloggning eller ett klick. Den behöver Chromium, Chrome, Brave eller Edge på datorn, körs utan fönster och startas när den behövs. Jordgloben visar vad som finns på dess skärm. Med *Ta över* använder du den själv, för att logga in eller komma förbi något, och agenten väntar tills du lämnar tillbaka den.
+En agent har en egen webbläsare för sidor som kräver JavaScript, inloggning eller ett klick. Den behöver Chromium, Chrome, Brave eller Edge på datorn (inte som snap, som inte får läsa profilen), körs utan fönster och startas när den behövs. Jordgloben visar vad som finns på dess skärm. Med *Ta över* använder du den själv, för att logga in eller komma förbi något, och agenten väntar tills du lämnar tillbaka den.
 
 - Den använder aldrig din egen webbläsares profil. Varje agent har en egen och samtalen delar på en; det du loggar in på finns kvar där.
 - Den frågar innan den används, med varje steg i frågan. *Tillåt alltid*, eller växeln i agentens inställningar, gäller alla sidor, också dem där den är inloggad. Det som står på en sida kan försöka lura den.

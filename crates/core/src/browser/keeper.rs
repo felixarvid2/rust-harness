@@ -10,6 +10,7 @@ use std::{
     fs, io,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -21,10 +22,12 @@ use tokio::{
     sync::mpsc,
 };
 
-use super::{SIZE, downloads, socket};
+use super::{SIZE, downloads, socket, why};
 
 /// Nobody has asked for anything for so long.
 pub const IDLE: Duration = Duration::from_secs(600);
+/// How long one may take to start.
+const READY: Duration = Duration::from_secs(20);
 pub const HELD: &str = "the user has taken over the browser";
 
 enum Heard {
@@ -71,18 +74,49 @@ struct Keeper {
 
 /// Until the browser has ended or `idle` has passed. An error also when someone
 /// else keeps this one.
-pub async fn run(profile: &Path, program: &Path, idle: Duration) -> Result<(), String> {
+pub async fn run(profile: &Path, programs: &[PathBuf], idle: Duration) -> Result<(), String> {
     let at = |e: io::Error| format!("{}: {e}", profile.display());
     fs::create_dir_all(profile).map_err(at)?;
     fs::set_permissions(profile, std::os::unix::fs::PermissionsExt::from_mode(0o700)).map_err(at)?;
     let lock = fs::File::create(profile.join("lock")).map_err(at)?;
     lock.try_lock().map_err(|_| "somebody keeps it already")?;
-    let socket = socket(profile);
-    let _ = fs::remove_file(&socket);
+    let _ = fs::remove_file(socket(profile));
 
     let saved = downloads(profile);
     fs::create_dir_all(&saved).map_err(|e| format!("{}: {e}", saved.display()))?;
-    let (mut child, to, from) = start(profile, program).map_err(|e| format!("{}: {e}", program.display()))?;
+    let mut whys = Vec::new();
+    for p in programs {
+        match keep(profile, p, idle, &saved).await {
+            Ok(()) => return Ok(()),
+            Err(e) => whys.push(format!("{}: {e}", p.display())),
+        }
+    }
+    let all = whys.join("\n");
+    // In one piece, for the one who waits for it.
+    let part = profile.join("why.part");
+    let _ = fs::write(&part, &all).and_then(|()| fs::rename(&part, why(profile)));
+    Err(all)
+}
+
+/// One browser, from start to end. An error if it never was ready.
+async fn keep(profile: &Path, program: &Path, idle: Duration, saved: &Path) -> Result<(), String> {
+    let (mut child, to, from) = start(profile, program).map_err(|e| e.to_string())?;
+    let words = Arc::new(Mutex::new(String::new()));
+    let e = child.stderr.take();
+    let listener = tokio::spawn({
+        let words = words.clone();
+        async move {
+            let Some(e) = e else { return };
+            let mut lines = BufReader::new(e).lines();
+            while let Ok(Some(l)) = lines.next_line().await {
+                let mut w = words.lock().unwrap();
+                // What it dies of is worth more than what it complains about.
+                if !l.trim().is_empty() && (l.contains("FATAL") || !w.contains("FATAL")) {
+                    *w = l.chars().take(500).collect();
+                }
+            }
+        }
+    });
     let (tx, mut heard) = mpsc::unbounded_channel();
     let (browser, mut said) = mpsc::unbounded_channel::<Value>();
     let write = tokio::spawn(async move {
@@ -123,12 +157,16 @@ pub async fn run(profile: &Path, program: &Path, idle: Duration) -> Result<(), S
     k.ask(For::Nobody, None, "Target.setDiscoverTargets", json!({"discover": true}));
     // The door is opened when the browser has answered: then it is ready.
     let mut open = false;
+    let began = Instant::now();
     let mut latest = Instant::now();
     let mut number = 0;
     loop {
         let one = tokio::select! {
             one = heard.recv() => one,
             () = tokio::time::sleep(idle.min(Duration::from_secs(5))) => {
+                if !open && began.elapsed() > READY {
+                    break;
+                }
                 if latest.elapsed() < idle {
                     continue;
                 }
@@ -141,7 +179,7 @@ pub async fn run(profile: &Path, program: &Path, idle: Duration) -> Result<(), S
                 k.browser_said(v);
                 if !open && !k.tabs.is_empty() {
                     open = true;
-                    listen(&socket, tx.clone()).map_err(at)?;
+                    listen(&socket(profile), tx.clone()).map_err(|e| e.to_string())?;
                     super::news();
                 }
             }
@@ -160,7 +198,7 @@ pub async fn run(profile: &Path, program: &Path, idle: Duration) -> Result<(), S
             Some(Heard::Left(c)) => k.left(c),
         }
     }
-    let _ = fs::remove_file(&socket);
+    let _ = fs::remove_file(socket(profile));
     // It is asked, so that it has time to save its cookies.
     k.ask(For::Nobody, None, "Browser.close", json!({}));
     let gone = tokio::time::timeout(Duration::from_secs(8), child.wait()).await;
@@ -168,9 +206,13 @@ pub async fn run(profile: &Path, program: &Path, idle: Duration) -> Result<(), S
         let _ = child.kill().await;
     }
     write.abort();
-    drop(lock);
     super::news();
-    Ok(())
+    if open {
+        return Ok(());
+    }
+    let _ = tokio::time::timeout(Duration::from_secs(1), listener).await;
+    let words = words.lock().unwrap().clone();
+    Err(if words.is_empty() { "it said nothing".into() } else { words })
 }
 
 fn listen(socket: &Path, tx: mpsc::UnboundedSender<Heard>) -> io::Result<()> {
@@ -226,7 +268,7 @@ fn start(profile: &Path, program: &Path) -> io::Result<(tokio::process::Child, p
     if unsafe { libc::geteuid() } == 0 {
         c.arg("--no-sandbox");
     }
-    c.arg("about:blank").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true);
+    c.arg("about:blank").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
     let (i, o) = (its_in.as_raw_fd(), its_out.as_raw_fd());
     // SAFETY: only calls that are allowed between fork and exec.
     unsafe {
@@ -409,7 +451,7 @@ impl Keeper {
 
 /// Where the program was found, for the process that keeps it.
 pub fn main(profile: &str) -> Result<(), String> {
-    let program = super::program().ok_or("no browser")?;
+    let programs = super::programs();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
-    runtime.block_on(run(&PathBuf::from(profile), &program, IDLE))
+    runtime.block_on(run(&PathBuf::from(profile), &programs, IDLE))
 }

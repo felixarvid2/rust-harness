@@ -48,14 +48,19 @@ async fn site() -> String {
 }
 
 fn keep(profile: PathBuf) -> tokio::task::JoinHandle<Result<(), String>> {
-    let program = browser::program().unwrap();
-    tokio::spawn(async move { keeper::run(&profile, &program, Duration::from_secs(60)).await })
+    let mut programs = browser::programs();
+    // One that is installed but cannot start does not stand in the way.
+    programs.insert(0, "/bin/false".into());
+    tokio::spawn(async move { keeper::run(&profile, &programs, Duration::from_secs(60)).await })
 }
 
 async fn there(profile: &std::path::Path) {
-    for _ in 0..200 {
+    for _ in 0..600 {
         if browser::is_going(profile) {
             return;
+        }
+        if let Ok(why) = std::fs::read_to_string(profile.join("why")) {
+            panic!("the browser did not start: {why}");
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -78,6 +83,14 @@ async fn a_browser_of_their_own() {
     std::fs::write(dir.path().join("up.txt"), "x").unwrap();
     let profile = dir.path().join("ada/browser");
     let site = site().await;
+
+    // Why it does not start is told.
+    let bad = dir.path().join("bad");
+    std::fs::write(&bad, "#!/bin/sh\necho 'FATAL: no sandbox' >&2\necho bye >&2\nexit 1\n").unwrap();
+    std::fs::set_permissions(&bad, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let e = keeper::run(&dir.path().join("bo/browser"), &[bad], Duration::from_secs(60)).await.unwrap_err();
+    assert!(e.ends_with("bad: FATAL: no sandbox"), "{e}");
+
     let kept = keep(profile.clone());
     there(&profile).await;
     let mut b = Browser::open(&profile, "one").await.unwrap();

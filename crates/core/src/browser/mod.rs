@@ -37,18 +37,38 @@ const PROGRAMS: [&str; 10] = [
     "microsoft-edge-stable", "vivaldi-stable",
 ];
 
-/// The browser to use, if there is one: the one in the settings or the first
-/// that is installed.
+/// The browser to use, if there is one.
 pub fn program() -> Option<PathBuf> {
+    programs().into_iter().next()
+}
+
+/// The one in the settings, or all that are installed. One that is installed
+/// may still not start, and then the next is tried.
+pub fn programs() -> Vec<PathBuf> {
     let wanted = Config::load().map(|c| c.browser).unwrap_or_default();
     match wanted.as_str() {
-        "off" => None,
+        "off" => Vec::new(),
         "" => {
-            let path = std::env::var_os("PATH")?;
-            PROGRAMS.iter().flat_map(|p| std::env::split_paths(&path).map(move |d| d.join(p))).find(|p| p.is_file())
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            let all = PROGRAMS.iter().flat_map(|p| std::env::split_paths(&path).map(move |d| d.join(p)));
+            let mut all: Vec<PathBuf> = all.filter(|p| p.is_file()).collect();
+            all.sort_by_key(|p| is_snap(p));
+            all
         }
-        p => Some(paths::expand(p)).filter(|p| p.is_file()),
+        p => Some(paths::expand(p)).filter(|p| p.is_file()).into_iter().collect(),
     }
+}
+
+/// A snap may not read hidden folders, and the profiles lie in one.
+fn is_snap(program: &Path) -> bool {
+    let real = program.canonicalize().unwrap_or_default();
+    let script = || fs::metadata(&real).is_ok_and(|m| m.len() < 10_000) && fs::read_to_string(&real).is_ok_and(|t| t.contains("/snap/bin/"));
+    real.starts_with("/snap") || real.ends_with("bin/snap") || script()
+}
+
+/// Why it did not start the last time.
+fn why(profile: &Path) -> PathBuf {
+    profile.join("why")
 }
 
 /// The profile of all ordinary conversations. An agent has its own.
@@ -157,13 +177,17 @@ impl Line {
     /// The same, and it is started if it has to be.
     pub async fn open(profile: &Path) -> Result<(Self, mpsc::UnboundedReceiver<Value>), String> {
         let mut started = false;
-        for _ in 0..200 {
+        for _ in 0..600 {
             if let Ok(l) = Self::to(profile).await {
                 return Ok(l);
             }
             if !started {
+                let _ = fs::remove_file(why(profile));
                 start(profile)?;
                 started = true;
+            }
+            if let Ok(e) = fs::read_to_string(why(profile)) {
+                return Err(format!("the browser did not start: {e}"));
             }
             sleep(Duration::from_millis(100)).await;
         }
