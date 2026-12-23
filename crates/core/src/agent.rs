@@ -1,5 +1,6 @@
 //! Our own agent: ask the model, do what it calls for, give it the results,
-//! until it has nothing more to do.
+//! until it has nothing more to do. It is made for strong models: what they do
+//! is neither corrected nor commented on, and the last word is theirs.
 
 use std::{
     path::Path,
@@ -17,7 +18,6 @@ use crate::{
     engine::{Out, Prompt, Source},
     event::{Ask, Choice, Event, Kind, Tool, Usage},
     mcp,
-    nudge::{DENIED, Shoulder},
     permission::{Access, Rules, Verdict},
     prompt,
     tools::{self, Action, Outcome, Seen},
@@ -32,6 +32,7 @@ const FRESH: f64 = 0.25;
 /// Less than this is not worth taking out.
 const BULKY: usize = 1500;
 const HELPER_ROUNDS: usize = 40;
+const DENIED: &str = "The user said no to this.";
 
 #[derive(Default)]
 pub struct Own {
@@ -77,7 +78,7 @@ impl Own {
         let first = Msg { role: Role::User, parts, from: None };
         out.send(Event::History(vec![first.clone()]));
         history.push(first);
-        let run = Run { own: self, p, source, out, system, specs, helper: None, shoulder: Shoulder::default() };
+        let run = Run { own: self, p, source, out, system, specs, helper: None };
         run.go(history).await.map(|_| ())
     }
 
@@ -97,7 +98,7 @@ impl Own {
         }
         let system = p.system.clone().unwrap_or_else(|| begin(p));
         let specs = self.specs(p);
-        let run = Run { own: self, p, source, out, system, specs, helper: None, shoulder: Shoulder::default() };
+        let run = Run { own: self, p, source, out, system, specs, helper: None };
         run.sum_up(&p.history).await.map(|_| ())
     }
 
@@ -163,7 +164,6 @@ struct Run<'a> {
     specs: Vec<Spec>,
     /// The call that this helper works for. None: the user's own agent.
     helper: Option<String>,
-    shoulder: Shoulder,
 }
 
 impl Run<'_> {
@@ -203,22 +203,6 @@ impl Run<'_> {
                 .collect();
             self.keep(&mut history, reply.msg);
             if calls.is_empty() {
-                let more = if reply.stop == Stop::Length {
-                    self.shoulder.cut()
-                } else if text.trim().is_empty() {
-                    self.shoulder.silent()
-                } else if self.helper.is_none() {
-                    let can_run = self.specs.iter().any(|s| s.name == "bash");
-                    self.shoulder.before_the_end(&self.p.text, &self.p.cwd, self.p.mode, can_run)
-                } else {
-                    None
-                };
-                if let Some(more) = more {
-                    // The words that follow are a paragraph of their own.
-                    self.say(Event::Text(String::new()));
-                    self.keep(&mut history, Msg::user(more));
-                    continue;
-                }
                 if reply.stop == Stop::Length {
                     self.say(Event::Notice(tr("svaret blev för långt och kapades", "the answer was too long and was cut").into()));
                 } else if text.trim().is_empty() && self.helper.is_none() {
@@ -231,7 +215,7 @@ impl Run<'_> {
                 if cut > 3 {
                     return Err(tr("svaret blir för långt för modellen", "the answer is too long for the model").into());
                 }
-                let why = "The answer was cut off at the longest the model can write, before this call was whole. Nothing was done. Do it in smaller parts.";
+                let why = "The answer was cut off at the longest the model can write, before this call was whole. Nothing was done.";
                 calls.iter().map(|(id, name, _)| result(id, name, &Outcome::failed(why))).collect()
             } else {
                 self.do_all(&calls).await
@@ -315,8 +299,7 @@ impl Run<'_> {
             let group = &calls[at..at + many];
             at += many;
             let done = join_all(group.iter().map(|(id, name, args)| async move {
-                let mut done = self.one(id, name, args).await;
-                self.shoulder.saw(name, args, &mut done);
+                let done = self.one(id, name, args).await;
                 let r = result(id, name, &done);
                 if self.helper.is_none() {
                     self.own.half.lock().unwrap().results.push(r.clone());
@@ -450,7 +433,6 @@ impl Run<'_> {
             ),
             specs: self.specs.iter().filter(|s| tools::looks(&s.name) || self.own.mcp.knows(&s.name) == Some(true)).cloned().collect(),
             helper: Some(call.into()),
-            shoulder: Shoulder::default(),
         };
         Box::pin(async move { run.go(vec![Msg::user(prompt)]).await })
     }
@@ -479,7 +461,7 @@ impl Run<'_> {
         let mut last = unanswered(&long);
         last.push(Part::Text(SUM_UP.into()));
         long.push(Msg { role: Role::User, parts: last, from: None });
-        let quiet = Run { helper: Some(String::new()), specs: self.specs.clone(), system: self.system.clone(), shoulder: Shoulder::default(), ..*self };
+        let quiet = Run { helper: Some(String::new()), specs: self.specs.clone(), system: self.system.clone(), ..*self };
         let reply = match quiet.ask(&long, &self.specs).await {
             // Too long even for that: without most of what the tools said.
             Err(e) if wire::is_too_long(&e) => quiet.ask(&shorter(&long), &self.specs).await,

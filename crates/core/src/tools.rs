@@ -18,7 +18,6 @@ use similar::{DiffTag, TextDiff};
 use tokio::io::AsyncReadExt;
 
 use crate::{
-    check, edit,
     event::{Change, Kind, Step, StepStatus},
     permission::{Access, real},
     wire::{Spec, UNREADABLE},
@@ -43,43 +42,37 @@ pub fn specs() -> Vec<Spec> {
     let n = |d: &str| json!({"type": "integer", "description": d});
     let b = |d: &str| json!({"type": "boolean", "description": d});
     vec![
-        spec("read", "Read a text file. Lines are numbered: the number and the tab after it are not part of the file. \
-            Up to 2000 lines at a time; read several files with several calls at once.",
-            &["path"], json!({"path": s("The file, from the working folder or absolute."),
-                "from": n("First line, counted from 1."), "limit": n("Number of lines.")})),
-        spec("edit", "Replace text in a file. `old` must be found exactly once, with its whitespace, unless `all` is true. \
-            Include enough lines around it to make it unique.",
+        spec("read", "Read a text file, with numbered lines, or list a folder.",
+            &["path"], json!({"path": s("From the working folder, or absolute."),
+                "from": n("First line, counted from 1."), "limit": n("Number of lines, 2000 at most.")})),
+        spec("edit", "Replace text in a file. `old` must be found exactly once, unless `all` is true.",
             &["path", "old", "new"], json!({"path": s("The file."), "old": s("The text to replace, exactly."),
                 "new": s("The text to put there."), "all": b("Replace every occurrence.")})),
-        spec("write", "Create a file, or replace all of it. Read an existing file first. Prefer edit for small changes.",
+        spec("write", "Create a file, or replace all of it. An existing file must have been read.",
             &["path", "content"], json!({"path": s("The file. Missing folders are made."), "content": s("All of the new content.")})),
-        spec("bash", "Run a command with bash in the working folder. Each call is a new shell: no cd or variable remains to the next. \
-            It has no terminal and no input. Processes left running are stopped when it ends. Use read, grep, glob and ls instead of \
-            cat, grep, find and ls.",
+        spec("bash", "Run a command with bash in the working folder. Each call is a new shell, without a terminal or input. \
+            Processes left running are stopped when it ends.",
             &["command"], json!({"command": s("The command."), "description": s("What it does, in a few words, for the user."),
                 "timeout": n("Seconds before it is stopped. 120 if left out, 600 at most.")})),
-        spec("grep", "Search file contents with a regular expression (Rust syntax). Skips binary files and what .gitignore lists.",
-            &["pattern"], json!({"pattern": s("The expression."), "path": s("A file or folder. The working folder if left out."),
+        spec("grep", "Search file contents. Skips binary files and what .gitignore lists.",
+            &["pattern"], json!({"pattern": s("A regular expression, in Rust syntax."), "path": s("A file or folder. The working folder if left out."),
                 "glob": s("Only files like this: *.rs, src/**/*.ts"), "ignore_case": b("Upper and lower case are the same."),
                 "files": b("List the files only, not the lines.")})),
-        spec("glob", "Find files by name: **/*.rs. The latest changed first.",
-            &["pattern"], json!({"pattern": s("The pattern."), "path": s("Where to look. The working folder if left out.")})),
-        spec("ls", "List a folder.", &[], json!({"path": s("The folder. The working folder if left out.")})),
-        spec("web_fetch", "Fetch a web page or a file as text. It is not a search engine: the address must be known.",
-            &["url"], json!({"url": s("The address, with https://")})),
-        spec(PLAN, "Show the user a plan of the work and keep it up to date. For work of three steps or more. \
-            Send all steps every time; one at a time is `doing`.",
+        spec("glob", "Find files by name, the latest changed first. Skips what .gitignore lists.",
+            &["pattern"], json!({"pattern": s("Like **/*.rs"), "path": s("Where to look. The working folder if left out.")})),
+        spec("web_fetch", "Fetch a web page or a file as text.", &["url"], json!({"url": s("The address, with https://")})),
+        spec(PLAN, "Show the user a plan of the work. All steps are sent every time.",
             &["steps"], json!({"steps": {"type": "array", "items": {"type": "object", "required": ["text", "status"],
                 "properties": {"text": s("The step, short."), "status": {"type": "string", "enum": ["todo", "doing", "done"]}}}}})),
-        spec(TASK, "Let a helper look into something and report back. It can read, search and fetch but change nothing, and it knows only \
-            what you write here. Good for wide searches whose details you do not need. Several can run at once.",
-            &["title", "prompt"], json!({"title": s("A few words."), "prompt": s("Everything the helper needs to know, and what to answer.")})),
+        spec(TASK, "Let a helper look into something and report back. It can read, search and fetch but change nothing, and knows only \
+            what you write here. Several can run at once.",
+            &["title", "prompt"], json!({"title": s("A few words."), "prompt": s("What to find out.")})),
     ]
 }
 
 /// The tools that only look.
 pub fn looks(name: &str) -> bool {
-    matches!(name, "read" | "grep" | "glob" | "ls" | "web_fetch")
+    matches!(name, "read" | "grep" | "glob" | "web_fetch")
 }
 
 /// A call that has been understood.
@@ -140,39 +133,17 @@ impl Action {
     pub fn parse(name: &str, args: &Value, cwd: &Path) -> Result<Self, String> {
         if let Some(raw) = args.get(UNREADABLE) {
             let end: String = raw.as_str().unwrap_or_default().chars().rev().take(80).collect::<Vec<_>>().into_iter().rev().collect();
-            return Err(format!("the arguments are not valid JSON (they end with: {end:?}). Nothing was done. Try again, with less at a time."));
+            return Err(format!("the arguments are not valid JSON (they end with: {end:?}). Nothing was done."));
         }
-        // Models have learnt other names in other places.
-        let get = |k: &str| {
-            let other: &[&str] = match k {
-                "path" => &["file_path", "filePath", "filename", "file", "directory", "dir"],
-                "old" => &["old_string", "oldString", "old_str", "old_text", "search"],
-                "new" => &["new_string", "newString", "new_str", "new_text", "replace"],
-                "all" => &["replace_all", "replaceAll"],
-                "content" => &["contents", "file_text", "text"],
-                "command" => &["cmd", "script"],
-                "from" => &["offset", "start_line", "start"],
-                "pattern" => &["query", "regex"],
-                "glob" => &["include"],
-                "files" => &["files_only"],
-                "ignore_case" => &["case_insensitive", "-i"],
-                _ => &[],
-            };
-            args.get(k).or_else(|| other.iter().find_map(|o| args.get(o)))
-        };
+        let get = |k: &str| args.get(k).filter(|v| !v.is_null());
         let text = |k: &str| match get(k) {
             Some(Value::String(s)) => Ok(s.clone()),
-            Some(Value::Null) | None => {
-                let given: Vec<&str> = args.as_object().into_iter().flat_map(|a| a.keys().map(String::as_str)).collect();
-                let given = if given.is_empty() { "nothing".into() } else { given.join(", ") };
-                Err(format!("{k} is missing: the call had {given}. Nothing was done. Call {name} again with all it needs."))
-            }
-            Some(v) => Ok(v.to_string()),
+            Some(_) => Err(format!("{k} is not a string")),
+            None => Err(format!("{k} is missing")),
         };
         let some = |k: &str| get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
-        // Small models write numbers and truths as text.
-        let number = |k: &str| get(k).and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()));
-        let truth = |k: &str| get(k).is_some_and(|v| v == true || v == "true");
+        let number = |k: &str| get(k).and_then(Value::as_u64);
+        let truth = |k: &str| get(k) == Some(&Value::Bool(true));
         let path = || {
             text("path").and_then(|p| {
                 if p.is_empty() { Err("path is empty".to_string()) } else { Ok(real(cwd, &p)) }
@@ -202,7 +173,6 @@ impl Action {
                 files: truth("files"),
             },
             "glob" => Action::Glob { pattern: text("pattern")?, path: place() },
-            "ls" => Action::Ls { path: place() },
             "web_fetch" => {
                 let url = reqwest::Url::parse(text("url")?.trim()).map_err(|e| format!("url: {e}"))?;
                 if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
@@ -213,18 +183,17 @@ impl Action {
             PLAN => {
                 let steps = args.get("steps").and_then(Value::as_array).ok_or("steps is missing")?;
                 let step = |s: &Value| {
-                    let text = s.get("text").or_else(|| s.get("content")).and_then(Value::as_str).or(s.as_str())?;
-                    let status = match s.get("status").and_then(Value::as_str) {
-                        Some("doing" | "in_progress") => StepStatus::Doing,
-                        Some("done" | "completed") => StepStatus::Done,
+                    let status = match s["status"].as_str() {
+                        Some("doing") => StepStatus::Doing,
+                        Some("done") => StepStatus::Done,
                         _ => StepStatus::Todo,
                     };
-                    Some(Step { text: text.into(), status })
+                    Some(Step { text: s["text"].as_str()?.into(), status })
                 };
                 Action::Plan(steps.iter().filter_map(step).collect())
             }
             TASK => Action::Task { title: some("title").unwrap_or_else(|| "…".into()), prompt: text("prompt")? },
-            other => return Err(format!("there is no tool called {other}. Look at the names of those you have.")),
+            other => return Err(format!("there is no tool called {other}.")),
         })
     }
 
@@ -280,12 +249,6 @@ impl Action {
 
     /// The file as it would become: for the question, before anything is done.
     pub fn preview(&self, seen: &Seen) -> Result<Option<Change>, String> {
-        Ok(self.change(seen)?.map(|c| c.0))
-    }
-
-    /// The change, and the lines where an edit ends up.
-    #[allow(clippy::type_complexity)]
-    fn change(&self, seen: &Seen) -> Result<Option<(Change, Option<(usize, usize)>)>, String> {
         let (path, before) = match self {
             Action::Edit { path, .. } | Action::Write { path, .. } => match fs::metadata(path) {
                 Ok(m) if m.is_dir() => return Err(format!("{} is a folder", path.display())),
@@ -307,21 +270,18 @@ impl Action {
             }
             None => None,
         };
-        let mut place = None;
         let after = match self {
             Action::Write { content, .. } => content.clone(),
             Action::Edit { old, new, all, .. } => {
                 let text = before.as_deref().ok_or("there is no such file")?;
-                let (after, line, count) = edit::replace(text, old, new, *all)?;
-                place = Some((line, count));
-                after
+                replace(text, old, new, *all)?
             }
             _ => unreachable!(),
         };
         if before.as_deref() == Some(after.as_str()) {
             return Err("that changes nothing".into());
         }
-        Ok(Some((Change { path: path.display().to_string(), before, after }, place)))
+        Ok(Some(Change { path: path.display().to_string(), before, after }))
     }
 
     /// Do it. `more` hears the output of a command as it comes. A call that is
@@ -334,15 +294,9 @@ impl Action {
             Action::Task { .. } => Outcome::failed("not possible here"),
             quiet => {
                 let (cwd, seen) = (cwd.to_path_buf(), seen.clone());
-                let mut done = tokio::task::spawn_blocking(move || quiet.on_disk(&cwd, &seen))
+                tokio::task::spawn_blocking(move || quiet.on_disk(&cwd, &seen))
                     .await
-                    .unwrap_or_else(|e| Outcome::failed(e.to_string()));
-                if let Some(c) = &done.change
-                    && let Some(why) = check::trouble(Path::new(&c.path), &c.after).await
-                {
-                    done.text.push_str(&format!("\nBut it is not valid as it is now: {why}"));
-                }
-                done
+                    .unwrap_or_else(|e| Outcome::failed(e.to_string()))
             }
         }
     }
@@ -357,7 +311,7 @@ impl Action {
             Action::Glob { pattern, path } => glob(cwd, pattern, path),
             Action::Edit { .. } | Action::Write { .. } => {
                 // Looked at again: the file may have changed while the user thought.
-                let (change, place) = match self.change(seen) {
+                let change = match self.preview(seen) {
                     Ok(Some(c)) => c,
                     Ok(None) => return Outcome::failed("nothing to do"),
                     Err(e) => return Outcome::failed(e),
@@ -365,16 +319,8 @@ impl Action {
                 return match put(Path::new(&change.path), &change.after) {
                     Ok(()) => {
                         seen.saw(Path::new(&change.path), change.after.as_bytes());
-                        let mut text = String::from(if change.before.is_none() { "The file was created." } else { "The file was changed." });
-                        // Saves the model from reading it again to be sure.
-                        if let Some((line, count)) = place {
-                            let from = line.saturating_sub(2).max(1);
-                            text.push_str(&format!(" It says now:\n{}", edit::numbered(&change.after, from, line - from + count + 2)));
-                        }
-                        if let Some(note) = change.before.as_ref().and_then(|b| edit::lost(b, &change.after)) {
-                            text.push_str(&format!("\n{note}"));
-                        }
-                        Outcome { text, failed: false, change: Some(change) }
+                        let text = if change.before.is_none() { "The file was created." } else { "The file was changed." };
+                        Outcome { text: text.into(), failed: false, change: Some(change) }
                     }
                     Err(e) => Outcome::failed(format!("{}: {e}", change.path)),
                 };
@@ -396,6 +342,24 @@ pub fn put(path: &Path, content: &str) -> std::io::Result<()> {
         fs::create_dir_all(dir)?;
     }
     fs::write(path, content)
+}
+
+fn replace(text: &str, old: &str, new: &str, all: bool) -> Result<String, String> {
+    if old.is_empty() {
+        return Err("old is empty".into());
+    }
+    // A file with \r\n is shown and written without the \r.
+    let (old, new) = if text.contains("\r\n") && !old.contains('\r') {
+        (old.replace('\n', "\r\n"), new.replace("\r\n", "\n").replace('\n', "\r\n"))
+    } else {
+        (old.to_string(), new.to_string())
+    };
+    match text.matches(&old).count() {
+        0 => Err("old was not found in the file".into()),
+        1 => Ok(text.replacen(&old, &new, 1)),
+        _ if all => Ok(text.replace(&old, &new)),
+        n => Err(format!("old is found {n} times")),
+    }
 }
 
 /// A unified diff, as git shows it.
@@ -711,11 +675,7 @@ async fn bash(command: &str, cwd: &Path, timeout: Duration, more: &(dyn Fn(&str)
     drop(family);
     let mut text = kept.end();
     if timed_out {
-        text.push_str(&format!(
-            "\n(It was not done after {} s and was stopped, with all it had started. If it needs longer, set timeout; if it never ends, \
-            like a server, start it with & and use it in the same command.)",
-            timeout.as_secs()
-        ));
+        text.push_str(&format!("\n(stopped after {} s)", timeout.as_secs()));
         return Outcome::failed(text.trim_start().to_string());
     }
     let status = match status {
@@ -1017,7 +977,7 @@ mod tests {
         let seen = Seen::default();
         let made = run("write", json!({"path": "a/b.txt", "content": "ett\ntvå\ntre\n"}), &cwd, &seen).await;
         assert!(!made.failed, "{made:?}");
-        assert_eq!(run("read", json!({"path": "a/b.txt", "from": 2, "limit": "1"}), &cwd, &seen).await.text,
+        assert_eq!(run("read", json!({"path": "a/b.txt", "from": 2, "limit": 1}), &cwd, &seen).await.text,
             "2\ttvå\n(lines 2-2 of 3; go on with from = 3)\n");
         let edit = run("edit", json!({"path": "a/b.txt", "old": "två", "new": "2"}), &cwd, &seen).await;
         assert_eq!(diff(edit.change.as_ref().unwrap()), "@@ -1,3 +1,3 @@\n ett\n-två\n+2\n tre\n");
@@ -1044,7 +1004,7 @@ mod tests {
         assert_eq!(run("grep", json!({"pattern": "HEMLIG", "glob": "*.md", "ignore_case": true}), &cwd, &seen).await.text, "src/b.md\n  1: hemlig\n");
         assert_eq!(run("grep", json!({"pattern": "hemlig", "files": true}), &cwd, &seen).await.text, "src/b.md\nsrc/x/a.rs\n");
         assert_eq!(run("glob", json!({"pattern": "**/*.rs"}), &cwd, &seen).await.text, "src/x/a.rs");
-        assert_eq!(run("ls", json!({}), &cwd, &seen).await.text, "src/\ntarget/\n.gitignore");
+        assert_eq!(run("read", json!({"path": "."}), &cwd, &seen).await.text, "src/\ntarget/\n.gitignore");
         assert!(run("grep", json!({"pattern": "("}), &cwd, &seen).await.failed);
     }
 
@@ -1057,7 +1017,7 @@ mod tests {
         assert_eq!((bad.failed, bad.text.as_str()), (true, "x\n(exit status 3)"));
         let start = std::time::Instant::now();
         let late = run("bash", json!({"command": "echo före; sleep 30", "timeout": 1}), &cwd, &seen).await;
-        assert!(late.failed && late.text.contains("före") && late.text.contains("not done after 1 s"));
+        assert!(late.failed && late.text.contains("före") && late.text.contains("stopped after 1 s"));
         // One left behind neither holds us up nor lives on.
         let left = run("bash", json!({"command": "sleep 31.4159 & echo klar"}), &cwd, &seen).await;
         assert_eq!(left.text, "klar\n");
@@ -1107,11 +1067,8 @@ mod tests {
     fn broken_calls_are_explained() {
         let cwd = Path::new("/");
         assert!(Action::parse("write", &json!({UNREADABLE: "{\"path\": \"a"}), cwd).unwrap_err().contains("not valid JSON"));
-        let e = Action::parse("edit", &json!({"old_string": "a", "new_string": "b"}), cwd).unwrap_err();
-        assert!(e.starts_with("path is missing: the call had old_string, new_string."), "{e}");
-        let other = json!({"file_path": "a", "old_string": "x", "new_string": "y", "replace_all": "true"});
-        let same = Action::Edit { path: "/a".into(), old: "x".into(), new: "y".into(), all: true };
-        assert_eq!(Action::parse("edit", &other, cwd), Ok(same));
+        assert_eq!(Action::parse("read", &json!({}), cwd).unwrap_err(), "path is missing");
+        assert_eq!(Action::parse("write", &json!({"path": "a", "content": {}}), cwd).unwrap_err(), "content is not a string");
     }
 
     #[test]

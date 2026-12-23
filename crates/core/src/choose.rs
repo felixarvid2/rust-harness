@@ -111,11 +111,14 @@ pub async fn first(config: &Config, keys: &Keys) -> Option<Choice> {
     crate::system::present().then(|| Choice::new(engine::SYSTEM, ""))
 }
 
-/// A sound first choice out of a long list.
+/// The first choice out of a long list, until the user makes their own: a
+/// strong model, since that is what the engine is made for.
 pub fn good(list: &[Model]) -> Option<&Model> {
-    ["deepseek-v4.1", "deepseek-v4", "claude-sonnet", "gpt-6", "gpt-5", "glm-5", "kimi", "qwen3", "gemini"]
+    const SMALL: &[&str] = &["flash", "mini", "nano", "lite", "haiku", "small", "air", "abliterated"];
+    ["claude-opus", "gpt-6", "gpt-5", "claude-sonnet", "gemini", "kimi", "deepseek-v4", "glm-5", "qwen"]
         .iter()
-        .find_map(|w| list.iter().find(|m| m.id.contains(w)))
+        .find_map(|w| list.iter().find(|m| m.id.contains(w) && !SMALL.iter().any(|s| m.id.contains(s))))
+        .or_else(|| list.iter().find(|m| m.id.contains("deepseek-v4")))
         .or(list.first())
 }
 
@@ -157,5 +160,18 @@ mod tests {
         assert!(same_site("https://opencode.ai/a", "https://opencode.ai/b/v1"));
         assert!(!same_site("https://opencode.ai/a", "https://opencode.ai.evil.com/b"));
         assert!(!same_site("https://opencode.ai/a", "http://opencode.ai/b"));
+    }
+
+    #[test]
+    fn a_strong_one_first() {
+        let first = |ids: &[&str]| {
+            let list: Vec<Model> = ids.iter().map(|i| models::guess("x", i)).collect();
+            good(&list).map(|m| m.id.clone())
+        };
+        assert_eq!(first(&["a", "gpt-6-mini", "gpt-6"]).as_deref(), Some("gpt-6"));
+        assert_eq!(first(&["deepseek-v4-flash", "deepseek-v4-pro"]).as_deref(), Some("deepseek-v4-pro"));
+        assert_eq!(first(&["a", "deepseek-v4.1-flash"]).as_deref(), Some("deepseek-v4.1-flash"));
+        assert_eq!(first(&["a", "b"]).as_deref(), Some("a"));
+        assert_eq!(first(&[]), None);
     }
 }
