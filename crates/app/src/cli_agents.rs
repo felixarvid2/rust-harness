@@ -95,8 +95,9 @@ pub async fn run(args: Vec<String>) -> Result<(), String> {
 /// The tools of an agent, for a program that speaks MCP.
 pub fn tools(args: &[String]) -> Result<(), String> {
     match args {
-        [id, hops] => serve::run(id, hops),
-        _ => Err("agent-tools ID HOPS".into()),
+        [id, hops] => serve::run(id, hops, None),
+        [id, hops, on] => serve::run(id, hops, Some(on)),
+        _ => Err("agent-tools ID HOPS [ISSUE]".into()),
     }
 }
 

@@ -10,7 +10,7 @@ use std::{
 
 use cosmic::{
     Task,
-    iced::{Alignment, Background, Border, Color, Length, Subscription, core::text::Wrapping, widget::row},
+    iced::{Alignment, Background, Border, Color, Length, Subscription, core::text::Wrapping, keyboard::{Key, key::Named}, widget::row},
     widget::{
         column, container, scrollable, space, text,
         text_editor::{self, TextEditor},
@@ -18,6 +18,7 @@ use cosmic::{
     },
 };
 use loriner_core::{
+    browser::{self, steps::NAME as STEPS},
     bots::{self, Bot, Home, MEMORY, Routine, Skill, State, Waiting, When, ideas, work},
     engine::Choice as Model,
     event::{self, Kind},
@@ -31,8 +32,10 @@ use tokio::sync::mpsc;
 use crate::{
     app::{App, Message as All, pick},
     background,
+    browser::Watched,
     chat::{changes, picture},
     composer::{choice_words, mode_words},
+    groups::{self, Groups},
     icons::{Icon, colored, icon},
     live::Live,
     notify,
@@ -44,6 +47,11 @@ use crate::{
 pub enum Page {
     All,
     One(String, Part),
+    Groups,
+    Group(String, groups::Part),
+    Issue(String, u32),
+    /// The browser of an agent. Without a name: of the conversations.
+    Browser(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,6 +116,7 @@ pub enum Message {
     Model(bool),
     Mode(Mode),
     Web(bool),
+    Browser(bool),
     Forget(Rule),
     Talks(bool),
     DeleteSkill(String),
@@ -253,6 +262,12 @@ impl RoutineDraft {
 pub struct Agents {
     pub home: Home,
     pub all: Vec<Seen>,
+    pub groups: Groups,
+    pub watched: Watched,
+    /// Whose browsers are going, the conversations' as "".
+    pub browsing: Vec<String>,
+    /// There is a browser to use.
+    pub can_browse: bool,
     /// Those whose files cannot be read, and why.
     broken: Vec<String>,
     pub page: Option<Page>,
@@ -274,6 +289,10 @@ impl Agents {
         Self {
             home: Home::default(),
             all: Vec::new(),
+            groups: Groups::default(),
+            watched: Watched::default(),
+            browsing: Vec::new(),
+            can_browse: browser::program().is_some(),
             broken: Vec::new(),
             page: None,
             paused: false,
@@ -323,6 +342,11 @@ impl Agents {
                 bot,
             });
         }
+        self.browsing = self.all.iter().map(|s| s.bot.id.clone()).filter(|id| browser::is_going(&self.home.browser(id))).collect();
+        if browser::is_going(&browser::shared()) {
+            self.browsing.push(String::new());
+        }
+        self.groups.read(&self.home, &mut self.page);
         if matches!(self.page, Some(Page::One(..))) && self.here().is_none() {
             self.page = Some(Page::All);
         }
@@ -360,9 +384,9 @@ impl Agents {
 /// Says when the files have changed.
 pub fn watch() -> Subscription<All> {
     fn changes() -> impl futures::Stream<Item = All> {
-        futures::stream::unfold(None::<Option<SystemTime>>, |mut seen| async move {
+        futures::stream::unfold(None::<[Option<SystemTime>; 2]>, |mut seen| async move {
             loop {
-                let now = Home::default().changed();
+                let now = [Home::default().changed(), browser::changed()];
                 if seen != Some(now) {
                     seen = Some(now);
                     return Some((say(Message::Look), seen));
@@ -407,6 +431,7 @@ impl App {
     /// Read the conversations and the agents anew.
     pub fn look(&mut self) -> Task<All> {
         self.list();
+        self.saw_issue();
         let run = &self.now.session.meta;
         if !run.run.as_ref().is_some_and(|r| r.how == How::Working) {
             return Task::none();
@@ -445,6 +470,9 @@ impl App {
                     self.agents.memory = text_editor::Content::new();
                     self.agents.task.clear();
                 }
+                if page != self.agents.page {
+                    self.agents.groups.turned();
+                }
                 let known = self.agents.background.is_some();
                 self.agents.deleting = false;
                 self.agents.page = page;
@@ -455,6 +483,7 @@ impl App {
                     self.close_side();
                 }
                 self.list();
+                self.saw_issue();
                 let top = cosmic::iced::widget::operation::snap_to(page_id(), cosmic::iced::widget::scrollable::RelativeOffset::START);
                 return Task::batch([top, if known { Task::none() } else { ask_background() }]);
             }
@@ -583,6 +612,12 @@ impl App {
                     b.allow.push(Rule::Web);
                 }
             }),
+            Message::Browser(on) => self.of_page(page, |b| {
+                b.allow.retain(|r| *r != Rule::Browser);
+                if on {
+                    b.allow.push(Rule::Browser);
+                }
+            }),
             Message::Forget(rule) => self.of_page(page, |b| b.allow.retain(|r| *r != rule)),
             Message::Talks(on) => self.of_page(page, |b| b.talks = on),
             Message::DeleteSkill(name) => page.map_or(Ok(()), |id| self.agents.home.delete_skill(&id, &name)),
@@ -645,6 +680,12 @@ impl App {
     }
 }
 
+impl From<Message> for All {
+    fn from(m: Message) -> All {
+        All::Agents(m)
+    }
+}
+
 /// What is written on the page.
 fn write(d: &mut Draft, m: Message) {
     let routines = &mut d.routines;
@@ -695,22 +736,39 @@ fn go(id: &str, part: Part) -> All {
     say(Message::Show(Some(Page::One(id.into(), part))))
 }
 
-fn about<'a>(t: impl Into<std::borrow::Cow<'a, str>> + 'a) -> El<'a> {
+pub fn about<'a>(t: impl Into<std::borrow::Cow<'a, str>> + 'a) -> El<'a> {
     soft(t).wrapping(Wrapping::WordOrGlyph).width(Length::Fill).into()
 }
 
-fn named<'a>(name: &'a str, field: impl Into<El<'a>>) -> El<'a> {
+pub fn named<'a>(name: &'a str, field: impl Into<El<'a>>) -> El<'a> {
     column![soft(name), field.into()].spacing(4).width(Length::Fill).into()
 }
 
-fn field<'a>(hint: &'a str, value: &'a str, to: impl Fn(String) -> Message + 'a) -> El<'a> {
-    text_input::text_input(hint, value).on_input(move |t| say(to(t))).width(Length::Fill).into()
+pub fn field<'a, M: Into<All>>(hint: &'a str, value: &'a str, to: impl Fn(String) -> M + 'a) -> El<'a> {
+    text_input::text_input(hint, value).on_input(move |t| to(t).into()).width(Length::Fill).into()
 }
 
-fn area<'a>(content: &'a text_editor::Content, hint: &'a str, least: f32, to: impl Fn(text_editor::Action) -> Message + 'a) -> El<'a> {
+pub fn area<'a, M: Into<All>>(content: &'a text_editor::Content, hint: &'a str, least: f32, to: impl Fn(text_editor::Action) -> M + 'a) -> El<'a> {
+    lines(content, hint, least, to, None)
+}
+
+/// One that is sent with Enter; Shift Enter is a new line.
+pub fn writing<'a, M: Into<All>>(content: &'a text_editor::Content, hint: &'a str, least: f32, to: impl Fn(text_editor::Action) -> M + 'a, send: M) -> El<'a> {
+    lines(content, hint, least, to, Some(send.into()))
+}
+
+fn lines<'a, M: Into<All>>(content: &'a text_editor::Content, hint: &'a str, least: f32, to: impl Fn(text_editor::Action) -> M + 'a, send: Option<All>) -> El<'a> {
     TextEditor::new(content)
         .placeholder(hint)
-        .on_action(move |a| say(to(a)))
+        .on_action(move |a| to(a).into())
+        .key_binding(move |k| match (&k.key, &send) {
+            (Key::Named(Named::Enter), Some(send)) if matches!(k.status, text_editor::Status::Focused { .. }) && !k.modifiers.shift() => {
+                Some(text_editor::Binding::Custom(send.clone()))
+            }
+            // The window's own.
+            (Key::Named(Named::Escape), _) => None,
+            _ => text_editor::Binding::from_key_press(k),
+        })
         .padding(12)
         .size(14)
         .min_height(least)
@@ -729,10 +787,10 @@ fn area<'a>(content: &'a text_editor::Content, hint: &'a str, least: f32, to: im
         .into()
 }
 
-fn switch<'a>(name: &'a str, words: impl Into<std::borrow::Cow<'a, str>> + 'a, on: bool, to: impl Fn(bool) -> Message + 'a) -> El<'a> {
+pub fn switch<'a, M: Into<All>>(name: &'a str, words: impl Into<std::borrow::Cow<'a, str>> + 'a, on: bool, to: impl Fn(bool) -> M + 'a) -> El<'a> {
     row![
         column![text::heading(name), about(words)].spacing(2).width(Length::Fill),
-        toggler(on).on_toggle(move |v| say(to(v))),
+        toggler(on).on_toggle(move |v| to(v).into()),
     ]
     .spacing(14)
     .align_y(Alignment::Center)
@@ -759,10 +817,15 @@ pub fn title(a: &App) -> Option<&str> {
     match a.agents.page.as_ref()? {
         Page::All => Some(tr("Agenter", "Agents")),
         Page::One(id, _) => a.agents.get(id).map(|s| s.bot.name.as_str()),
+        Page::Browser(of) => Some(crate::browser::title(a, of)),
+        page => groups::title(a, page),
     }
 }
 
 pub fn view<'a>(a: &'a App, page: &'a Page) -> El<'a> {
+    if let Page::Browser(of) = page {
+        return crate::browser::view(a, of);
+    }
     let mut all = column![].spacing(12).width(Length::Fill);
     if let Some(p) = &a.problem {
         all = all.push(container(painted(text::body(p.as_str()), in_bad).wrapping(Wrapping::WordOrGlyph)).padding([4, 2]));
@@ -773,6 +836,7 @@ pub fn view<'a>(a: &'a App, page: &'a Page) -> El<'a> {
             Some(s) => one_of_them(a, s, *part, all),
             None => all,
         },
+        page => groups::view(a, page, all),
     };
     let page_of = scrollable(container(container(all).padding(28).max_width(816)).center_x(Length::Fill)).id(page_id()).width(Length::Fill).height(Length::Fill);
     column![page_of, unsaved(a, page).unwrap_or_else(|| space::vertical().height(0).into())].into()
@@ -782,7 +846,7 @@ fn page_id() -> cosmic::widget::Id {
     cosmic::widget::Id::new("agents")
 }
 
-type Lines<'a> = cosmic::iced::widget::Column<'a, All, cosmic::Theme, cosmic::Renderer>;
+pub type Lines<'a> = cosmic::iced::widget::Column<'a, All, cosmic::Theme, cosmic::Renderer>;
 
 fn everyone<'a>(a: &'a App, mut all: Lines<'a>) -> Lines<'a> {
     let g = &a.agents;
@@ -862,6 +926,7 @@ pub fn waiting<'a>(s: &'a Seen, w: &'a Waiting) -> El<'a> {
     let what = match w.tool.kind {
         Kind::Edit => tr("vill ändra en fil", "wants to change a file"),
         Kind::Run => tr("vill köra ett kommando", "wants to run a command"),
+        Kind::Web if w.tool.name == STEPS => tr("vill använda webbläsaren", "wants to use the browser"),
         Kind::Web => tr("vill hämta en sida", "wants to fetch a page"),
         Kind::Read | Kind::Search => tr("vill läsa det här", "wants to read this"),
         _ => tr("vill göra det här", "wants to do this"),
@@ -921,7 +986,10 @@ pub fn under(a: &App) -> Option<El<'_>> {
 fn one_of_them<'a>(a: &'a App, s: &'a Seen, part: Part, mut all: Lines<'a>) -> Lines<'a> {
     let b = &s.bot;
     let id = || b.id.clone();
-    let mut buttons = row![word(Some(Icon::Pencil), tr("Prata", "Talk"), PRIMARY, say(Message::Talk(id())))].spacing(8);
+    let mut buttons = row![word(Some(Icon::Pencil), tr("Prata", "Talk"), PRIMARY, say(Message::Talk(id())))].spacing(8).align_y(Alignment::Center);
+    if a.agents.can_browse {
+        buttons = buttons.push(crate::browser::button(&b.id, None));
+    }
     if s.working() {
         buttons = buttons.push(word(Some(Icon::Stop), tr("Stoppa", "Stop"), DANGER, say(Message::Stop(id()))));
     }
@@ -1214,12 +1282,25 @@ fn settings<'a>(a: &'a App, s: &'a Seen, d: &'a Draft, mut all: Lines<'a>) -> Li
         Message::Web,
     ));
     may = may.push(switch(
+        tr("Använda sin webbläsare utan att fråga", "Use its browser without asking"),
+        if a.agents.can_browse {
+            tr(
+                "Den klickar och skriver på sidor där den är inloggad. Du ser allt, och kan ta över för att logga in.",
+                "It clicks and writes on pages where it is signed in. You see everything, and can take over to sign in.",
+            )
+        } else {
+            tr("Installera Chromium eller Chrome, så får den en egen.", "Install Chromium or Chrome, and it gets one of its own.")
+        },
+        b.allow.contains(&Rule::Browser),
+        Message::Browser,
+    ));
+    may = may.push(switch(
         tr("Skriva till de andra agenterna", "Write to the other agents"),
         tr("Den kan be dem om hjälp. De andra gör bara det som de själva får.", "It can ask them for help. The others do only what they may themselves."),
         b.talks,
         Message::Talks,
     ));
-    let rules: Vec<&Rule> = b.allow.iter().filter(|r| **r != Rule::Web).collect();
+    let rules: Vec<&Rule> = b.allow.iter().filter(|r| ![Rule::Web, Rule::Browser].contains(r)).collect();
     if !rules.is_empty() {
         may = may.push(soft(tr("Tillåts alltid", "Always allowed")));
         let mut line = row![].spacing(6);
@@ -1283,8 +1364,8 @@ pub fn beside(a: &App) -> El<'_> {
         let id = &s.bot.id;
         let here = a.tab.is_none()
             && match &a.agents.page {
-                Some(Page::One(p, _)) => p == id,
-                Some(Page::All) => false,
+                Some(Page::One(p, _) | Page::Browser(p)) => p == id,
+                Some(_) => false,
                 None => a.now.session.meta.agent.as_ref() == Some(id),
             };
         let mut line = row![agent_face(&s.bot.name, 22.0), one(text::body(s.bot.name.as_str())).width(Length::Fill)].spacing(10).align_y(Alignment::Center);

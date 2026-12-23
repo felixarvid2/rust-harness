@@ -34,7 +34,7 @@ use loriner_core::{
 
 use crate::{
     agents::{self, Agents},
-    chat, composer,
+    browser, chat, composer, groups,
     icons::Icon,
     live::Live,
     picker, settings,
@@ -122,6 +122,8 @@ pub enum Message {
     Settings(settings::Message),
     ShowSettings(Option<Tab>),
     Agents(agents::Message),
+    Groups(groups::Message),
+    Browser(browser::Message),
     None,
 }
 
@@ -457,6 +459,16 @@ impl App {
     }
 
     fn update_all(&mut self, message: Message) -> Task<Message> {
+        let task = self.updated(message);
+        if self.tab.is_some() || !matches!(self.agents.page, Some(agents::Page::Browser(_))) {
+            self.agents.watched.let_go();
+        }
+        // Tab is the page's too.
+        self.core.set_keyboard_nav(!self.agents.watched.held);
+        task
+    }
+
+    fn updated(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::None => {}
             Message::Edit(action) => self.now.editor.perform(action),
@@ -551,6 +563,12 @@ impl App {
                 };
             }
             Message::New(folder) => return self.new_chat(folder),
+            // The keys of groups are in capitals, the names of conversations are not.
+            Message::Open(on) if on.starts_with(char::is_uppercase) => match self.agents.home.find_issue(&on) {
+                Ok((b, 0)) => return self.update_agents(agents::Message::Show(Some(agents::Page::Group(b.group.id, groups::Part::Chat)))),
+                Ok((b, n)) => return self.update_agents(agents::Message::Show(Some(agents::Page::Issue(b.group.id, n)))),
+                Err(e) => self.problem = Some(e),
+            },
             Message::Open(id) => {
                 if self.now.id() == id {
                     self.tab = None;
@@ -705,6 +723,8 @@ impl App {
                 return Task::batch([cosmic::iced::clipboard::write(text), told]);
             }
             Message::Link(url) => loriner_core::accounts::open(&url),
+            // The keyboard is the page's.
+            Message::Escape | Message::Shortcut(_) if self.agents.watched.held => {}
             Message::Escape => {
                 if self.picker {
                     return self.update_picker(false);
@@ -737,6 +757,8 @@ impl App {
             }
             Message::Settings(m) => return self.update_settings(m),
             Message::Agents(m) => return self.update_agents(m),
+            Message::Groups(m) => return self.update_groups(m),
+            Message::Browser(m) => return self.update_browser(m),
         }
         Task::none()
     }
@@ -878,13 +900,18 @@ impl cosmic::Application for App {
     }
 
     fn header_end(&self) -> Vec<Element<'_, Message>> {
+        let mut all = Vec::new();
+        let m = &self.now.session.meta;
+        let of = m.agent.clone().unwrap_or_default();
+        if self.tab.is_none() && self.agents.page.is_none() && self.agents.browsing.contains(&of) {
+            all.push(browser::button(&of, Some(m.id.clone())));
+        }
         let any = !self.now.session.transcript.plan.is_empty() || !self.now.session.changes.is_empty();
         if any && self.tab.is_none() && self.agents.page.is_none() && !self.narrow() {
             let look = if self.panel_shown() { style::CHOSEN } else { style::QUIET };
-            vec![style::sign(Icon::Panel, tr("Planen och filerna", "The plan and the files"), look, Message::Panel)]
-        } else {
-            Vec::new()
+            all.push(style::sign(Icon::Panel, tr("Planen och filerna", "The plan and the files"), look, Message::Panel));
         }
+        all
     }
 
     fn dialog(&self) -> Option<Element<'_, Message>> {
@@ -920,6 +947,9 @@ impl cosmic::Application for App {
             _ => None,
         })];
         all.push(agents::watch());
+        if self.agents.watched.held {
+            all.push(browser::typed());
+        }
         // Before that there is nothing to put the cursor in.
         all.push(cosmic::iced::window::open_events().map(|_| Message::Opened));
         if self.now.busy() {

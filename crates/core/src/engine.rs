@@ -79,6 +79,8 @@ pub struct Source {
 
 #[derive(Debug, Clone)]
 pub struct Prompt {
+    /// The conversation's own name.
+    pub session: String,
     pub text: String,
     pub images: Vec<Image>,
     pub choice: Choice,

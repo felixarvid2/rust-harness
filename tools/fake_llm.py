@@ -8,7 +8,7 @@ responses, Anthropic messages and Gemini generateContent.
 
 Port 0 takes any that is free, and prints it. -d writes every request to FILE.
 
-What it does depends on the last thing the user wrote:
+What it does depends on the last line the user wrote that is one of these:
     "run: CMD"     calls the shell tool with CMD, then says it is done
     "write: PATH"  writes a file, then says it is done
     "plan"         makes a plan, then says it is done
@@ -17,7 +17,7 @@ What it does depends on the last thing the user wrote:
     "call: N JSON" calls the tool N with JSON, then says it is done
 anything else      answers with some Markdown
 """
-import json, sys, time
+import json, re, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ANSWER = ("Här är ett svar med **Markdown**.\n\n1. Första punkten\n2. Andra med `kod`\n\n"
@@ -35,7 +35,8 @@ def decide(user, after_tool, tools):
     """-> (thinking, text, tool call or None)"""
     if after_tool:
         return "", "Klart: verktyget har körts.", None
-    last = user.strip().splitlines()[-1] if user.strip() else ""
+    known = re.compile(r"(run|write|say|call): |(plan|slow)$")
+    last = next((l for l in reversed(user.splitlines()) if known.match(l)), "")
     has = lambda *names: next((n for n in names if n in tools), None)
     if last.startswith("run: "):
         cmd = last[5:]

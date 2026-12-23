@@ -6,6 +6,7 @@ pub mod accounts;
 pub mod acp;
 pub mod agent;
 pub mod bots;
+pub mod browser;
 pub mod choose;
 pub mod claude;
 pub mod codex;

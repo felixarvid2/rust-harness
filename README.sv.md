@@ -10,6 +10,10 @@ En AI-agent för Linux, skriven i Rust, med en egen app. Du väljer en mapp och 
 
 ![En agents sida med det den har gjort och en fråga som väntar på svar](docs/agents.png)
 
+![En grupps tavla, där flera agenter arbetar samtidigt](docs/groups.png)
+
+![En agents webbläsare, som användaren har tagit över för att logga in](docs/browser.png)
+
 *Bilderna är tagna med en låtsasmodell; ändringen och kommandona är riktiga.*
 
 - **Logga in i webbläsaren** med ditt konto hos Claude, ChatGPT (Codex) eller Google (Antigravity).
@@ -17,6 +21,8 @@ En AI-agent för Linux, skriven i Rust, med en egen app. Du väljer en mapp och 
 - **Modeller på din egen dator**: Ollama, LM Studio, llama-server.
 - **Systemagenten och den lokala modellen** i [LFS-bygget](https://github.com/felixarvid2/LFS), när appen körs där.
 - **Självständiga agenter** med namn, instruktioner, minne, färdigheter och rutiner.
+- **Grupper av agenter** som delar tavla och chatt och arbetar samtidigt. De kan också nås från Linear.
+- **En webbläsare** åt agenterna, som du kan se och ta över.
 - Plan, ändrade filer med ångra, MCP-servrar, bilder, tankenivå och flera samtal samtidigt.
 - Samma motor i terminalen: `loriner run "…"`.
 - På svenska och engelska. Språket följer datorn och kan ändras under *Inställningar → Allmänt*.
@@ -98,6 +104,46 @@ loriner agents run system-keeper "Varför startar datorn långsamt?"
 
 `loriner agents help` visar resten. `loriner agents tell` passar i skript, när något annat än klockan ska väcka en agent.
 
+## Grupper
+
+Under *Grupper* arbetar flera agenter tillsammans. Det finns två mallar, ett lag som bygger och ett som tar reda på saker, eller så väljer du medlemmarna själv. En grupp har:
+
+- **En tavla** med ärenden. Skriv vad som ska göras och ge det till en av dem, eller till den som leder, som får dela upp det och ge ut delarna. Ett ärende kan vänta på ett annat. Det som är färdigt hamnar under *Att granska*, åt dig.
+- **En chatt**, och en tråd på varje ärende. `@namn` väcker den du menar, och de kan ropa på varandra på samma sätt.
+- **En mapp** som de delar. I ett git-projekt får varje ärende en egen gren och ett eget arbetsträd, så att många kan ändra i koden samtidigt. Inget slås ihop av sig självt.
+
+Högst sex agenter arbetar samtidigt; `together` i `config.toml` ändrar det. En grupp vilar efter 40 körningar utan ett ord från dig, och då finns en knapp för att fortsätta. Vad var och en får göra ställs in på den agenten, och dess frågor syns också på tavlan. Många agenter kostar många gånger så mycket som en.
+
+```bash
+loriner groups new build -C ~/src/mitt-projekt
+```
+
+```bash
+loriner groups add BYGG "Lägg till ett mörkt tema"
+```
+
+`loriner groups help` visar resten.
+
+### Från Linear
+
+En agent kan vara en egen app i ditt [Linear](https://linear.app/developers/agents), med eget namn och eget `@`. Det som delegeras till den där, eller där den nämns, blir ett ärende på tavlan här, och svaret skrivs i Linear. Du behöver vara administratör där:
+
+1. Under gruppens *Inställningar → Linear* väljer du *Anslut* vid agenten och skapar appen i Linear. Ge den agentens namn och bild, och slå på *Client credentials*.
+2. Klistra in dess Client ID och Client secret.
+
+Loriner frågar Linear efter nytt var femtonde sekund, eftersom en dator hemma inte har någon adress som Linear kan anropa. Den svarar alltså bara medan fönstret eller tjänsten är igång. Alla i ert Linear som kan delegera till agenten kan ge den arbete på din dator: låt den fråga innan den gör något.
+
+## Webbläsaren
+
+En agent har en egen webbläsare för sidor som kräver JavaScript, inloggning eller ett klick. Den behöver Chromium, Chrome, Brave eller Edge på datorn, körs utan fönster och startas när den behövs. Jordgloben visar vad som finns på dess skärm. Med *Ta över* använder du den själv, för att logga in eller komma förbi något, och agenten väntar tills du lämnar tillbaka den.
+
+- Den använder aldrig din egen webbläsares profil. Varje agent har en egen och samtalen delar på en; det du loggar in på finns kvar där.
+- Den frågar innan den används, med varje steg i frågan. *Tillåt alltid*, eller växeln i agentens inställningar, gäller alla sidor, också dem där den är inloggad. Det som står på en sida kan försöka lura den.
+- Ingen port öppnas: bara program som körs som du kommer åt den.
+- En agent som svarar genom Claudes, Codex eller Googles program får webbläsaren när den växeln är på. Vanliga samtal med de programmen har bara det som programmet själv har.
+
+`browser` i `config.toml` väljer program, eller `"off"`. En del sajter släpper inte in webbläsare utan fönster.
+
 ## I LFS-bygget
 
 Finns `/etc/ai/agent.toml` visas *Datorns egen AI* i inställningarna:
@@ -136,19 +182,24 @@ loriner run -m deepseek/deepseek-v4-pro "Vad gör projektet?"
 | | |
 |---|---|
 | `~/.config/loriner/config.toml` | inställningar, egna leverantörer, MCP-servrar |
-| `~/.local/share/loriner/keys.json` | API-nycklarna, i klartext men läsbara bara för dig |
+| `~/.local/share/loriner/keys.json` | API-nycklarna och Linears hemligheter, i klartext men läsbara bara för dig |
 | `~/.local/share/loriner/sessions/` | samtalen |
-| `~/.local/share/loriner/agents/` | agenterna: `agent.toml`, `memory.md`, `skills/` och `files/` för var och en |
+| `~/.local/share/loriner/agents/` | agenterna: `agent.toml`, `memory.md`, `skills/`, `files/` och `browser/` för var och en |
+| `~/.local/share/loriner/groups/` | grupperna med sina tavlor |
+| `~/.local/share/loriner/browser/` | samtalens webbläsare |
+| `~/.cache/loriner/downloads/` | det som webbläsarna har laddat ner |
 
 Nycklar läses också ur miljön (`DEEPSEEK_API_KEY` och så vidare). `AGENTS.md` eller `CLAUDE.md` i mappen följer med som instruktioner.
 
 ## Koden
 
-`crates/core` är motorn utan fönster: leverantörer, protokoll, agentloop, verktyg, de andra programmens protokoll och de självständiga agenterna (`bots`). `crates/app` är fönstret och kommandoraden. `tools/fake_llm.py` är en låtsasmodell att prova mot, utan nät och utan kostnad.
+`crates/core` är motorn utan fönster: leverantörer, protokoll, agentloop, verktyg, de andra programmens protokoll de självständiga agenterna med grupper och Linear (`bots`) och webbläsaren (`browser`). `crates/app` är fönstret och kommandoraden. `tools/fake_llm.py` är en låtsasmodell att prova mot, utan nät och utan kostnad.
 
 ```bash
 cargo test --workspace
 ```
+
+Provet av webbläsaren behöver en Chromium, och gör inget utan en.
 
 `vendor/iced_tiny_skia` är den del av COSMIC:s verktygslåda som ritar fönstret, gjord snabbare; vad som är ändrat står i dess README.
 
@@ -164,7 +215,7 @@ python3 tools/eval/run.py -m deepseek/deepseek-v4.1-flash -o ny.jsonl
 python3 tools/eval/run.py --show gammal.jsonl ny.jsonl
 ```
 
-Motorn är gjord för starka modeller och överlåter arbetet åt dem. Den har en kort instruktion och nio verktyg, den rättar, kommenterar och påminner inte om något, och modellen har sista ordet. Det den ser till är:
+Motorn är gjord för starka modeller och överlåter arbetet åt dem. Den har en kort instruktion och nio verktyg, tio med webbläsare, den rättar, kommenterar och påminner inte om något, och modellen har sista ordet. Det den ser till är:
 
 - Dina filer och din dator: vad som kräver ditt ja, och att en fil inte skrivs över oläst.
 - Att varje leverantör får samtalet på det sätt den vill ha det.

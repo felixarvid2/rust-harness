@@ -16,6 +16,7 @@ use cosmic::{
 };
 use loriner_core::{
     accounts::Account,
+    browser::steps::NAME as STEPS,
     engine::{self, Choice},
     event,
     paths,
@@ -117,6 +118,7 @@ fn asks<'a>(a: &'a App, q: &'a event::Ask) -> El<'a> {
     let what = match q.tool.kind {
         event::Kind::Edit => tr("Får jag ändra filen?", "May I change the file?"),
         event::Kind::Run => tr("Får jag köra kommandot?", "May I run the command?"),
+        event::Kind::Web if q.tool.name == STEPS => tr("Får jag använda webbläsaren?", "May I use the browser?"),
         event::Kind::Web => tr("Får jag hämta sidan?", "May I fetch the page?"),
         event::Kind::Read | event::Kind::Search => tr("Får jag läsa det här?", "May I read this?"),
         _ => tr("Får jag göra det här?", "May I do this?"),

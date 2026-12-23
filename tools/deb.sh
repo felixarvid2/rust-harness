@@ -43,6 +43,7 @@ Maintainer: felixarvid2 <felixarvid2@users.noreply.github.com>
 Installed-Size: $(du -sk --apparent-size "$pkg/usr" | cut -f1)
 Depends: $linked, libwayland-client0, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcb1, libxi6, xdg-utils
 Recommends: fonts-open-sans | fonts-noto-core, git, xdg-desktop-portal
+Suggests: chromium | chromium-browser | google-chrome-stable
 Section: devel
 Priority: optional
 Homepage: https://github.com/felixarvid2/rust-harness

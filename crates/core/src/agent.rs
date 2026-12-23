@@ -15,6 +15,7 @@ use serde_json::Value;
 
 use crate::{
     bots,
+    browser::{self, steps::{self, Browser}},
     engine::{Out, Prompt, Source},
     event::{Ask, Choice, Event, Kind, Tool, Usage},
     mcp,
@@ -39,6 +40,7 @@ pub struct Own {
     rules: Mutex<Rules>,
     seen: Seen,
     mcp: mcp::Servers,
+    browser: tokio::sync::Mutex<Option<Browser>>,
     /// What was done when the user stopped it.
     half: Mutex<Half>,
 }
@@ -85,7 +87,7 @@ impl Own {
     fn specs(&self, p: &Prompt) -> Vec<Spec> {
         let mut all = tools::specs();
         if let Some(w) = &p.work {
-            all.extend(bots::tools::specs(w.home.load(&w.id).is_ok_and(|b| b.talks)));
+            all.extend(bots::tools::specs(&w.home, &w.id));
         }
         all.extend(self.mcp.specs().cloned());
         all
@@ -291,7 +293,7 @@ impl Run<'_> {
     /// Those that only look are done at the same time, the others one by one
     /// and in order.
     async fn do_all(&self, calls: &[(String, String, Value)]) -> Vec<Part> {
-        let mut parts = Vec::new();
+        let (mut parts, mut pictures) = (Vec::new(), Vec::new());
         let mut at = 0;
         while at < calls.len() {
             let free = |c: &(String, String, Value)| tools::looks(&c.1) || c.1 == tools::TASK;
@@ -304,10 +306,15 @@ impl Run<'_> {
                 if self.helper.is_none() {
                     self.own.half.lock().unwrap().results.push(r.clone());
                 }
-                r
+                (r, done.image.map(Part::Image))
             }));
-            parts.extend(done.await);
+            for (r, p) in done.await {
+                parts.push(r);
+                pictures.extend(p);
+            }
         }
+        // All calls have to be answered before anything else is said.
+        parts.extend(pictures);
         parts
     }
 
@@ -369,6 +376,7 @@ impl Run<'_> {
         };
         let detail = || match &action {
             Action::Bash { command, .. } => command.clone(),
+            Action::Browser(steps) => steps::whole(steps),
             a => a.title(cwd),
         };
         if let Err(why) = self.may(&tool, &action.access(), detail, preview.as_ref()).await {
@@ -379,11 +387,25 @@ impl Run<'_> {
                 Ok(text) => Outcome { text, ..Default::default() },
                 Err(e) => Outcome::failed(e),
             },
+            Action::Browser(steps) => self.browse(&steps).await,
             a => {
                 let id = &tool.id;
                 a.run(cwd, &self.own.seen, &|t| self.say(Event::ToolOutput { id: id.clone(), text: t.into() })).await
             }
         }
+    }
+
+    async fn browse(&self, steps: &[steps::Step]) -> Outcome {
+        let mut mine = self.own.browser.lock().await;
+        // It may have been closed since the last time.
+        if mine.as_ref().is_none_or(|b| !b.is_open()) {
+            let profile = self.p.work.as_ref().map_or_else(browser::shared, |w| w.home.browser(&w.id));
+            match Browser::open(&profile, &self.p.session).await {
+                Ok(b) => *mine = Some(b),
+                Err(e) => return Outcome::failed(e),
+            }
+        }
+        mine.as_mut().expect("just opened").run(steps, self.source.model.images).await
     }
 
     async fn may(
@@ -521,6 +543,10 @@ fn thinner(history: &[Msg], fresh: usize) -> Option<(Vec<Msg>, usize)> {
                 freed += text.len().saturating_sub(short.len());
                 *text = short;
             }
+        }
+        // A picture of a page is as bulky as the page. Those from the user stay.
+        if i <= from && m.parts.iter().any(|p| matches!(p, Part::Result { .. })) {
+            m.parts.retain(|p| !matches!(p, Part::Image(_)));
         }
         // Signed thoughts belong to the conversation as it was, to the letter.
         m.parts.retain(|p| !matches!(p, Part::Thinking { signature: Some(_), .. }));

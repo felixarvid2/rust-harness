@@ -1,7 +1,7 @@
 //! Agents to begin with. What they are told is the user's to change, so it is
 //! written in the user's language.
 
-use super::{Bot, Limits, Routine};
+use super::{Bot, Home, Limits, Routine, groups::Group};
 use crate::{
     permission::{Mode, Rule},
     words::tr,
@@ -103,6 +103,89 @@ pub fn of(id: &str) -> Option<Bot> {
     })
 }
 
+pub const GROUPS: [&str; 3] = ["build", "study", "bare"];
+
+/// A group to begin with and those who are in it, the one who leads first.
+pub fn group(id: &str) -> Option<(Group, Vec<Bot>)> {
+    let one = |name: &str, about: &str, instructions: &str, allow: &[Rule]| Bot {
+        name: name.into(),
+        about: about.into(),
+        instructions: instructions.into(),
+        allow: allow.to_vec(),
+        // Many short runs, and the group has a limit of its own.
+        limits: Limits { runs_a_day: 200, minutes_a_run: 60, ..Limits::default() },
+        ..Bot::default()
+    };
+    Some(match id {
+        "build" => {
+            let git = runs(&["git status", "git diff", "git log", "git show", "git add", "git commit"]);
+            let lead = [&git[..], &runs(&["git merge"])].concat();
+            let build = |n: u32| {
+                one(
+                    &format!("{} {n}", tr("Byggare", "Builder")),
+                    tr("Skriver kod och testar den", "Writes code and tests it"),
+                    tr("Gör ärendet helt klart, kör projektets egna tester och gör en commit.", "Finish the issue, run the project's own tests and commit."),
+                    &git,
+                )
+            };
+            let g = Group {
+                name: tr("Byggteamet", "Build team").into(),
+                about: tr("Vi arbetar på projektet i mappen.", "We work on the project in the folder.").into(),
+                ..Group::default()
+            };
+            (g, vec![
+                one(
+                    tr("Byggledaren", "Build Lead"),
+                    tr("Delar upp arbetet, granskar och slår ihop", "Splits the work, reviews it and merges it"),
+                    tr(
+                        "Dela upp det som går att göra samtidigt. Granska delarna och slå ihop dem i ditt eget ärendes gren.",
+                        "Split what can be done at the same time. Review the parts and merge them into the branch of your own issue.",
+                    ),
+                    &lead,
+                ),
+                build(1),
+                build(2),
+                build(3),
+            ])
+        }
+        "study" => {
+            let read = |n: u32| {
+                one(
+                    &format!("{} {n}", tr("Sökare", "Searcher")),
+                    tr("Letar upp och läser källor", "Finds and reads sources"),
+                    tr("Svara med vad du har funnit och en länk till varje källa. Skilj på vad som är säkert och inte.", "Answer with what you have found and a link to each source. Tell what is certain from what is not."),
+                    &[Rule::Web],
+                )
+            };
+            let g = Group { name: tr("Utredningen", "Research team").into(), ..Group::default() };
+            (g, vec![
+                one(
+                    tr("Redaktören", "Editor"),
+                    tr("Delar upp frågan och skriver svaret", "Splits the question and writes the answer"),
+                    tr("Ge delfrågorna till sökarna, väg ihop det de finner och skriv svaret i en fil.", "Give the parts of the question to the searchers, weigh what they find and write the answer in a file."),
+                    &[Rule::Web],
+                ),
+                read(1),
+                read(2),
+                read(3),
+            ])
+        }
+        "bare" => (Group { name: tr("Min grupp", "My group").into(), ..Group::default() }, Vec::new()),
+        _ => return None,
+    })
+}
+
+/// Make a group and those who are in it.
+pub fn found(home: &Home, id: &str, change: impl FnOnce(&mut Group, &mut Vec<Bot>)) -> Result<Group, String> {
+    let (mut g, mut bots) = group(id).ok_or_else(|| GROUPS.join(", "))?;
+    change(&mut g, &mut bots);
+    for b in bots {
+        g.members.push(home.create(b)?.id);
+    }
+    g.lead = g.members.first().cloned();
+    home.create_group(g)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,5 +200,19 @@ mod tests {
             assert!(b.mode != Mode::Auto);
         }
         assert!(of("x").is_none());
+    }
+
+    #[test]
+    fn all_groups_can_be_made() {
+        let (_dir, home) = crate::bots::tests::home();
+        for n in GROUPS {
+            let g = found(&home, n, |_, _| {}).unwrap();
+            assert_eq!(g.lead, g.members.first().cloned());
+        }
+        assert_eq!((home.list().len(), home.boards().len()), (8, 3));
+        assert!(found(&home, "x", |_, _| {}).is_err());
+        let copy = home.another("builder-1").unwrap();
+        assert_eq!((copy.id.as_str(), copy.name.as_str()), ("builder-4", "Builder 4"));
+        assert_eq!(home.another("editor").unwrap().name, "Editor 2");
     }
 }

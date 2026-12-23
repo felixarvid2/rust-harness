@@ -17,6 +17,7 @@ use loriner_core::{
 use crate::{
     agents,
     app::{App, Message},
+    groups,
     icons::{Icon, colored, icon},
     settings::Tab,
     style::*,
@@ -89,7 +90,7 @@ pub fn by_folder(metas: &[Meta]) -> Vec<(&Path, Vec<&Meta>)> {
 }
 
 fn conversations(a: &App) -> El<'_> {
-    let mut list = column![agents::beside(a), space::vertical().height(6)].spacing(2).padding([0, 10, 10, 10]);
+    let mut list = column![groups::beside(a), agents::beside(a), space::vertical().height(6)].spacing(2).padding([0, 10, 10, 10]);
     if a.metas.is_empty() {
         list = list.push(
             container(soft(tr("Samtalen samlas här, mapp för mapp.", "Conversations gather here, folder by folder."))).padding([8, 10]),

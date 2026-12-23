@@ -46,6 +46,8 @@ pub enum Access {
     Write(PathBuf),
     Run(String),
     Web(String),
+    /// The agent's own browser, and the sites that it is sent to by name.
+    Browser(Vec<String>),
     /// A tool from an MCP server, by its whole name. True: only looks.
     Other(String, bool),
 }
@@ -74,6 +76,8 @@ pub enum Rule {
     Host(String),
     /// Every page on the internet, but nothing on the computer's own network.
     Web,
+    /// The browser, but not to begin on the user's own network.
+    Browser,
     Tool(String),
 }
 
@@ -87,6 +91,7 @@ impl From<Rule> for String {
             Rule::Exactly(c) => format!("exactly:{c}"),
             Rule::Host(h) => format!("host:{h}"),
             Rule::Web => "web".into(),
+            Rule::Browser => "browser".into(),
             Rule::Tool(t) => format!("tool:{t}"),
         }
     }
@@ -99,6 +104,7 @@ impl TryFrom<String> for Rule {
         Ok(match text.split_once(':') {
             None if text == "edits" => Rule::Edits,
             None if text == "web" => Rule::Web,
+            None if text == "browser" => Rule::Browser,
             Some(("folder", p)) => Rule::Folder(p.into()),
             Some(("run", c)) => Rule::Command(c.trim().into()),
             Some(("exactly", c)) => Rule::Exactly(c.into()),
@@ -119,6 +125,7 @@ impl Rule {
             Rule::Exactly(c) => c.clone(),
             Rule::Host(h) => h.clone(),
             Rule::Web => crate::words::tr("alla sidor på internet", "every page on the internet").into(),
+            Rule::Browser => crate::words::tr("webbläsaren", "the browser").into(),
             Rule::Tool(t) => t.clone(),
         }
     }
@@ -148,7 +155,7 @@ impl Rules {
         let rule = match access {
             Access::None => None,
             Access::Read(p) if secret(p) => None,
-            Access::Read(p) if within(p, cwd) => return Verdict::Allow,
+            Access::Read(p) if within(p, cwd) || within(p, &crate::browser::all_downloads()) => return Verdict::Allow,
             Access::Read(p) => {
                 if self.0.iter().any(|r| matches!(r, Rule::Folder(f) if within(p, f))) {
                     return Verdict::Allow;
@@ -166,6 +173,14 @@ impl Rules {
             Access::Run(c) => command_rule(c),
             Access::Web(h) if self.0.contains(&Rule::Web) && !crate::providers::is_near(h) => return Verdict::Allow,
             Access::Web(h) => Some(Rule::Host(h.clone())),
+            Access::Browser(hosts) => {
+                // This computer is where pages under work are looked at.
+                let mut near = hosts.iter().filter(|h| crate::providers::is_near(h) && !is_here(h));
+                match near.find(|h| !self.0.contains(&Rule::Host((*h).clone()))) {
+                    Some(h) => Some(Rule::Host(h.clone())),
+                    None => Some(Rule::Browser),
+                }
+            }
             Access::Other(_, true) => return Verdict::Allow,
             Access::Other(n, false) => Some(Rule::Tool(n.clone())),
         };
@@ -188,6 +203,10 @@ impl Rules {
             words.peek().is_some() && command.starts_with(&words.collect::<Vec<_>>())
         })
     }
+}
+
+fn is_here(host: &str) -> bool {
+    host == "localhost" || host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_ok_and(|a| a.is_loopback())
 }
 
 /// Both without links and "..": see `real`.
@@ -229,7 +248,7 @@ pub fn real(cwd: &Path, given: &str) -> PathBuf {
 }
 
 /// Files that hold passwords and keys more often than not.
-fn secret(p: &Path) -> bool {
+pub fn secret(p: &Path) -> bool {
     let name = p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
     let sample = ["example", "sample", "template"].iter().any(|w| name.contains(w));
     let named = name == ".env" || name.starts_with(".env.") || name.starts_with("id_rsa") || name.starts_with("id_ed25519")

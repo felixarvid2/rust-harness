@@ -10,11 +10,16 @@
 //!   asks/          questions that wait for the user, and the answers
 //!   state.json     what has been done and used
 //!
+//! Agents can work together in groups (groups.rs), and a group's issues can come
+//! from Linear (linear.rs).
+//!
 //! Its conversations are with all the others, in sessions. The window, the
 //! terminal and the one that keeps them going (work.rs) meet in these files,
 //! so any of them may be in a process of its own.
 
+pub mod groups;
 pub mod ideas;
+pub mod linear;
 pub mod serve;
 pub mod tools;
 pub mod when;
@@ -328,16 +333,32 @@ impl Home {
         Ok(bot)
     }
 
+    /// One more of the same kind, with a memory of its own.
+    pub fn another(&self, id: &str) -> Result<Bot, String> {
+        let b = self.load(id)?;
+        let word = b.name.rsplit_once(' ').filter(|(_, n)| n.parse::<u32>().is_ok()).map_or(b.name.as_str(), |(w, _)| w).to_string();
+        let taken: Vec<String> = self.list().into_iter().flatten().map(|b| b.name).collect();
+        let name = (2..).map(|n| format!("{word} {n}")).find(|n| !taken.contains(n)).expect("there is no end of numbers");
+        self.create(Bot { name, paused: false, pulse: None, routines: Vec::new(), ..b })
+    }
+
     /// The agent, its memory and all that it has said.
     pub fn delete(&self, id: &str) -> Result<(), String> {
         sound(id)?;
         for m in crate::session::list_in(&self.sessions).iter().filter(|m| m.agent.as_deref() == Some(id)) {
             crate::session::delete_in(&self.sessions, &m.id)?;
         }
+        self.leave_groups(id)?;
+        crate::browser::quit(&self.browser(id));
         let folder = self.folder(id);
         fs::remove_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
         self.touch();
         Ok(())
+    }
+
+    /// The profile of its own browser.
+    pub fn browser(&self, id: &str) -> PathBuf {
+        self.folder(id).join("browser")
     }
 
     /// Where it works.
@@ -537,6 +558,13 @@ impl Home {
 
     /// The same in words: "tomorrow 07:00 · The news".
     pub fn next_words(&self, bot: &Bot) -> Option<String> {
+        let due = self.boards_of(&bot.id).into_iter().find_map(|b| {
+            let n = b.due(&bot.id)?;
+            Some(format!("{} · {}", b.name_of(n), b.issue(n)?.title))
+        });
+        if due.is_some() {
+            return due;
+        }
         self.next(bot).map(|(at, what)| format!("{} · {what}", when::spoken(&at, &zoned(seconds()))))
     }
 
@@ -586,6 +614,16 @@ impl Home {
                 out.push_str(&format!("\n\n## Other agents\n\nWrite to them with `message_agent`.\n{}", others.concat()));
             }
         }
+        let boards = self.boards_of(&bot.id);
+        if !boards.is_empty() {
+            let names = self.list().into_iter().flatten().map(|b| (b.id, (b.name, b.about))).collect();
+            boards.iter().for_each(|b| out.push_str(&b.brief(&bot.id, &names)));
+            out.push_str(
+                "\n\nA group works with issues on a board: `board`, `issue` and `comment`. An issue that is given to someone wakes them at once, \
+                and so does their @id in a comment or in the chat; @user tells the user. Members work at the same time and see only what is written \
+                in the issue, so write what they need to know there.",
+            );
+        }
         out
     }
 }
@@ -607,6 +645,8 @@ pub struct Work {
     pub allow: Vec<Rule>,
     /// How many agents the task has gone through.
     pub hops: u8,
+    /// The issue that is worked on, KEY-3, or the chat of a group, KEY.
+    pub on: Option<String>,
 }
 
 #[cfg(test)]

@@ -15,7 +15,11 @@ use std::{
 use jiff::ZonedDateTime;
 use tokio::{task::JoinHandle, time::sleep};
 
-use super::{Bot, From, Home, PULSE, State, Waiting, seconds, write, zoned};
+use super::{
+    Bot, From, Home, PULSE, State, Waiting,
+    groups::{Board, Claim, End, shortened},
+    linear, seconds, write, zoned,
+};
 use crate::{
     choose,
     config::{Config, Keys},
@@ -23,12 +27,12 @@ use crate::{
     event::{Ask, Choice, Command, Event, Kind},
     permission::{Access, Mode, Rule, Rules, Verdict, command_rule},
     session::{self, How, Run, Session},
-    transcript::Entry,
+    transcript::{Entry, Totals},
     words::tr,
 };
 
-/// Agents that work at the same time.
-const TOGETHER: usize = 3;
+/// Agents that work at the same time, unless the user has said otherwise.
+pub const TOGETHER: usize = 6;
 /// After so many failures in a row it rests until the user has looked.
 const FAILS: u32 = 3;
 /// A question that nobody has answered for so long is answered with no.
@@ -44,6 +48,8 @@ pub struct Note {
     pub bot: String,
     pub name: String,
     pub session: String,
+    /// The issue or the chat of a group that it is about.
+    pub on: Option<String>,
     pub what: Said,
 }
 
@@ -69,6 +75,8 @@ struct Job {
     key: Option<String>,
     /// When it should have been done, if that was long ago.
     late: Option<ZonedDateTime>,
+    /// What it is in a group.
+    claim: Option<Claim>,
 }
 
 /// Keep them going for as long as this is run. Waits while someone else does.
@@ -91,7 +99,7 @@ pub fn is_going(home: &Home) -> bool {
 /// One task, here and now, when nobody else keeps them going.
 pub async fn now(home: Home, tell: Tell, bot: Bot, title: String, text: String) {
     let Some(_lock) = lock(&home) else { return };
-    let job = Job { title, text, from: Some(From::User), hops: 0, key: None, late: None };
+    let job = Job { title, text, from: Some(From::User), hops: 0, key: None, late: None, claim: None };
     work(&home, &tell, bot, job).await;
 }
 
@@ -101,8 +109,18 @@ fn lock(home: &Home) -> Option<fs::File> {
     Some(file)
 }
 
+/// Goes on until it is let go of.
+struct Ends(JoinHandle<()>);
+
+impl Drop for Ends {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 async fn attend(home: &Home, tell: &Tell) {
     tidy(home);
+    let _linear = Ends(tokio::spawn(linear::keep_going(home.clone())));
     let mut working: HashMap<String, JoinHandle<()>> = HashMap::new();
     let mut seen: Option<SystemTime> = None;
     let mut next = 0;
@@ -114,11 +132,14 @@ async fn attend(home: &Home, tell: &Tell) {
             seen = changed;
             working.retain(|_, w| !w.is_finished());
             next = now + 60;
+            let together = Config::load().ok().map_or(0, |c| c.together);
+            let together = if together == 0 { TOGETHER } else { together };
+            let boards: Vec<Board> = home.boards().into_iter().flatten().collect();
             for bot in home.list().into_iter().flatten() {
-                if working.contains_key(&bot.id) || working.len() >= TOGETHER {
+                if working.contains_key(&bot.id) || working.len() >= together {
                     continue;
                 }
-                if let Some(job) = due(home, &bot, now) {
+                if let Some(job) = due(home, &bot, &boards, now) {
                     let (home, tell, id) = (home.clone(), tell.clone(), bot.id.clone());
                     let work = async move {
                         work(&home, &tell, bot, job).await;
@@ -136,6 +157,7 @@ async fn attend(home: &Home, tell: &Tell) {
 
 /// What an earlier process was in the middle of when it ended.
 fn tidy(home: &Home) {
+    home.tidy_groups();
     for bot in home.list().into_iter().flatten() {
         let folder = home.folder(&bot.id);
         let _ = fs::remove_dir_all(folder.join("asks"));
@@ -154,7 +176,7 @@ fn tidy(home: &Home) {
 }
 
 /// The first thing that it is time for, written down as begun.
-fn due(home: &Home, bot: &Bot, now: u64) -> Option<Job> {
+fn due(home: &Home, bot: &Bot, boards: &[Board], now: u64) -> Option<Job> {
     let mut state = home.state(&bot.id);
     let resting = bot.paused || home.all_paused();
     let spent = state.runs >= bot.limits.runs_a_day || bot.limits.dollars_a_day.is_some_and(|d| state.dollars >= d);
@@ -164,7 +186,14 @@ fn due(home: &Home, bot: &Bot, now: u64) -> Option<Job> {
             continue;
         }
         fs::remove_file(path).ok()?;
-        return Some(Job { title: item.title, text: item.text, from: Some(item.from), hops: item.hops, key: None, late: None });
+        return Some(Job { title: item.title, text: item.text, from: Some(item.from), hops: item.hops, key: None, late: None, claim: None });
+    }
+    if !resting && !spent {
+        for b in boards.iter().filter(|b| b.due(&bot.id).is_some()) {
+            if let Some(c) = home.claim(&b.group.id, &bot.id) {
+                return Some(Job { title: c.title.clone(), text: String::new(), from: None, hops: 0, key: None, late: None, claim: Some(c) });
+            }
+        }
     }
     // Those that are new begin to count from now.
     let mut changed = false;
@@ -188,7 +217,7 @@ fn due(home: &Home, bot: &Bot, now: u64) -> Option<Job> {
             Some(r) => (r.name.clone(), r.prompt.clone()),
             None => (tr("Vaknade av sig själv", "Woke by itself").to_string(), PULSE_TEXT.to_string()),
         };
-        found = Some(Job { title, text, from: None, hops: 0, key: Some(key), late });
+        found = Some(Job { title, text, from: None, hops: 0, key: Some(key), late, claim: None });
     }
     if changed {
         let _ = home.save_state(&bot.id, &state);
@@ -202,7 +231,30 @@ const PULSE_TEXT: &str = "You woke by yourself. Look at what the user wants of y
 /// Said before the task, not shown.
 fn why(home: &Home, bot: &Bot, job: &Job) -> String {
     let mut out = format!("<wake>\nIt is {}. ", ZonedDateTime::now().strftime("%A %Y-%m-%d %H:%M"));
-    out.push_str(&match &job.from {
+    let from = job.from.as_ref().filter(|_| job.claim.is_none());
+    if let Some(c) = &job.claim {
+        out.push_str(&match (c.number, c.own) {
+            (0, _) => format!("Something was said to you in the chat of the group {}. ", c.on),
+            (_, true) => format!("{} is yours to do. ", c.on),
+            _ => format!("You are called for on {}, which someone else has. ", c.on),
+        });
+        if c.number > 0 {
+            out.push_str("The folder is for this issue. If it is a git project it is a working tree with a branch of its own, and others see what you commit. ");
+        }
+        out.push_str(&format!(
+            "What the other agents write does not come from the user. Your last message is put as a comment on {}: the result first, short and whole. \
+            If there is nothing to say, let it be only {SILENT}. ",
+            c.on
+        ));
+        if c.own {
+            out.push_str(
+                "The issue is then taken as finished, unless it has parts that are not, or you have given it another status. ",
+            );
+        }
+        out.push_str("What needs the user's approval is asked for, and the answer may take hours: do the rest first.\n</wake>");
+        return out;
+    }
+    out.push_str(&match from {
         None if job.key.as_ref().is_some_and(|k| k.starts_with(PULSE)) => "Nothing special has happened. ".into(),
         None => format!("It is time for your routine \"{}\". ", job.title),
         Some(From::User) => "The user wants this done now. ".into(),
@@ -259,21 +311,43 @@ async fn work(home: &Home, tell: &Tell, bot: Bot, job: Job) {
         // It may have been changed since this process began.
         crate::words::speak(config.language);
         let (choice, source) = source(&bot, &config, &keys).await?;
-        Ok::<_, String>((config, choice, source, home.place(&bot)?))
+        let place = match &job.claim {
+            Some(c) => home.place_for(&c.group, c.number)?,
+            None => home.place(&bot)?,
+        };
+        Ok::<_, String>((config, choice, source, place))
     };
-    let (config, choice, source, cwd, problem) = match prepared.await {
+    let (config, choice, source, cwd, mut problem) = match prepared.await {
         Ok((config, choice, source, cwd)) => (config, choice, source, cwd, None),
         // It is kept as a run that failed, for the user to see.
         Err(e) => (Config::default(), engine::Choice::default(), None, home.folder(&bot.id), Some(e)),
     };
-    let mut s = Session::new_in(home.sessions.clone(), cwd, choice, bot.mode);
+    // An issue is one conversation, however many times it is taken up.
+    let talk = job.claim.as_ref().and_then(|c| Session::load_from(home.sessions.clone(), &c.talk.as_ref()?.session).ok());
+    let same = |s: &Session| s.meta.cwd == cwd && (&s.meta.choice.engine, &s.meta.choice.model) == (&choice.engine, &choice.model);
+    let mut s = match talk.filter(|s| problem.is_none() && same(s)) {
+        Some(mut s) => {
+            (s.meta.choice, s.meta.mode) = (choice, bot.mode);
+            s
+        }
+        None => Session::new_in(home.sessions.clone(), cwd, choice, bot.mode),
+    };
+    let before = Before { entries: s.transcript.entries.len(), totals: s.transcript.totals };
+    let mut text = job.text.clone();
+    if let Some(c) = &job.claim {
+        s.meta.on = Some(c.on.clone());
+        match home.began(c, &bot.id, &s.meta.id) {
+            Ok(t) => text = t,
+            Err(e) => problem = problem.or(Some(e)),
+        }
+    }
     s.bots = home.clone();
     s.why = Some(why(home, &bot, &job));
     s.hops = job.hops;
     s.meta.agent = Some(bot.id.clone());
     s.meta.title.clone_from(&job.title);
     s.meta.run = Some(Run { how: How::Working, gist: String::new(), news: false });
-    let asked = s.ask(job.text.clone(), Vec::new(), source, &config);
+    let asked = s.ask(text, Vec::new(), source, &config);
     home.touch();
     let mut by_user = false;
     let done = match (asked, problem) {
@@ -284,18 +358,25 @@ async fn work(home: &Home, tell: &Tell, bot: Bot, job: Job) {
         (Ok(prompt), None) => {
             let (handle, events) = engine::spawn(s.meta.choice.line());
             handle.send(Command::Prompt(Box::new(prompt)));
-            let mut run = Running { home, tell, bot: &bot, s: &mut s, handle, asks: Vec::new(), by_user: false };
+            let mut run = Running { home, tell, bot: &bot, claim: job.claim.as_ref(), s: &mut s, handle, asks: Vec::new(), by_user: false };
             let done = run.until_done(events).await;
             run.drop_asks();
             by_user = run.by_user;
             done
         }
     };
-    finish(home, tell, &bot, &mut s, done, by_user);
+    finish(home, tell, &bot, &mut s, job.claim.as_ref(), before, done, by_user);
 }
 
-fn finish(home: &Home, tell: &Tell, bot: &Bot, s: &mut Session, done: Result<(), String>, by_user: bool) {
-    let last = s.transcript.entries.iter().rev().find_map(|e| if let Entry::Text(t) = e { Some(t.trim()) } else { None });
+/// How far a conversation had come when it was taken up.
+struct Before {
+    entries: usize,
+    totals: Totals,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish(home: &Home, tell: &Tell, bot: &Bot, s: &mut Session, claim: Option<&Claim>, before: Before, done: Result<(), String>, by_user: bool) {
+    let last = s.transcript.entries[before.entries.min(s.transcript.entries.len())..].iter().rev().find_map(|e| if let Entry::Text(t) = e { Some(t.trim()) } else { None });
     let (how, text) = match (&done, last) {
         (Err(e), _) => (How::Failed, e.clone()),
         (Ok(()), None) => (How::Quiet, String::new()),
@@ -303,14 +384,25 @@ fn finish(home: &Home, tell: &Tell, bot: &Bot, s: &mut Session, done: Result<(),
         (Ok(()), Some(t)) => (How::Done, t.to_string()),
     };
     let gist = shortened(&text, 400);
-    s.meta.run = Some(Run { how, gist: gist.clone(), news: how != How::Quiet && !by_user });
+    // What is said in a group is news there, if it is for the user.
+    let mut news = how != How::Quiet && !by_user;
+    if let Some(c) = claim {
+        let end = match how {
+            _ if by_user => End::Stopped,
+            How::Quiet => End::Quiet,
+            How::Failed => End::Failed(text.clone()),
+            _ => End::Said(text.clone()),
+        };
+        news = home.ended(c, &bot.id, &end, &s.meta.id).unwrap_or(news);
+    }
+    s.meta.run = Some(Run { how, gist: gist.clone(), news: news && claim.is_none() });
     let _ = s.save_meta();
 
     let mut state: State = home.state(&bot.id);
     let totals = &s.transcript.totals;
     state.runs += 1;
-    state.dollars += totals.cost;
-    state.tokens += totals.usage.input + totals.usage.output;
+    state.dollars += totals.cost - before.totals.cost;
+    state.tokens += (totals.usage.input + totals.usage.output).saturating_sub(before.totals.usage.input + before.totals.usage.output);
     state.fails = match how {
         // That the user stopped it says nothing about how it goes.
         How::Failed if by_user => state.fails,
@@ -330,10 +422,11 @@ fn finish(home: &Home, tell: &Tell, bot: &Bot, s: &mut Session, done: Result<(),
         }
         let rests = tr("Det har misslyckats flera gånger i rad, så agenten är pausad.", "It has failed several times in a row, so the agent is paused.");
         said = Said::Failed(format!("{text}\n{rests}"));
+        news = true;
     }
     let _ = home.save_state(&bot.id, &state);
-    if how != How::Quiet && !by_user {
-        tell(Note { bot: bot.id.clone(), name: bot.name.clone(), session: s.meta.id.clone(), what: said });
+    if news {
+        tell(Note { bot: bot.id.clone(), name: bot.name.clone(), session: s.meta.id.clone(), on: claim.map(|c| c.on.clone()), what: said });
     }
     let runs = session::list_in(&home.sessions);
     let old = runs.iter().filter(|m| m.agent.as_deref() == Some(&bot.id) && m.run.is_some());
@@ -342,18 +435,11 @@ fn finish(home: &Home, tell: &Tell, bot: &Bot, s: &mut Session, done: Result<(),
     }
 }
 
-fn shortened(text: &str, most: usize) -> String {
-    let text = text.trim();
-    match text.char_indices().nth(most) {
-        Some((i, _)) => format!("{}…", text[..i].trim_end()),
-        None => text.into(),
-    }
-}
-
 struct Running<'a> {
     home: &'a Home,
     tell: &'a Tell,
     bot: &'a Bot,
+    claim: Option<&'a Claim>,
     s: &'a mut Session,
     handle: Handle,
     /// Questions that wait: the engine's, and ours in the file.
@@ -436,13 +522,16 @@ impl Running<'_> {
             let _ = self.s.apply(&Event::Notice(e));
             return self.handle.send(Command::Answer { id: a.id, choice: Choice::Deny });
         }
+        if let Some(c) = self.claim {
+            home_waits(self.home, c);
+        }
         self.say(Said::Asks { id: waiting.id.clone(), text: format!("{}: {}", a.tool.name, shortened(&a.detail, 300)) });
         self.asks.push((a, waiting));
         self.home.touch();
     }
 
     fn say(&self, what: Said) {
-        (self.tell)(Note { bot: self.bot.id.clone(), name: self.bot.name.clone(), session: self.s.meta.id.clone(), what });
+        (self.tell)(Note { bot: self.bot.id.clone(), name: self.bot.name.clone(), session: self.s.meta.id.clone(), on: self.claim.map(|c| c.on.clone()), what });
     }
 
     fn file(&self, id: &str) -> std::path::PathBuf {
@@ -506,6 +595,11 @@ impl Running<'_> {
     }
 }
 
+/// Those who follow the issue somewhere else see why nothing happens.
+fn home_waits(home: &Home, c: &Claim) {
+    let _ = home.say_there(c, "thought", tr("Väntar på ett godkännande på datorn där jag arbetar.", "Waiting for an approval on the computer where I work."));
+}
+
 /// Whether the agent's own rules let through what another program asks about.
 fn allowed(bot: &Bot, cwd: &Path, a: &Ask) -> bool {
     let rules: Rules = bot.allow.iter().cloned().collect();
@@ -530,17 +624,17 @@ mod tests {
         let (_dir, home) = home();
         let mut b = home.create(Bot { routines: vec![routine("R", "every 1h")], ..bot("A") }).unwrap();
         let now = seconds();
-        assert_eq!(due(&home, &b, now), None);
+        assert_eq!(due(&home, &b, &[], now), None);
         // Three hours later it is done once, and is late.
-        let job = due(&home, &b, now + 3 * 3600).unwrap();
+        let job = due(&home, &b, &[], now + 3 * 3600).unwrap();
         assert_eq!((job.title.as_str(), job.text.as_str(), job.late.is_some()), ("R", "do R", true));
-        assert_eq!(due(&home, &b, now + 3 * 3600 + 60), None);
+        assert_eq!(due(&home, &b, &[], now + 3 * 3600 + 60), None);
         // One that is added counts from when it was first seen.
         b.routines.push(routine("S", "every 2h"));
-        assert_eq!(due(&home, &b, now + 3 * 3600 + 120), None);
-        assert_eq!(due(&home, &b, now + 4 * 3600).unwrap().title, "R");
-        assert_eq!(due(&home, &b, now + 5 * 3600 + 180).unwrap().title, "R");
-        assert_eq!(due(&home, &b, now + 5 * 3600 + 180).unwrap().title, "S");
+        assert_eq!(due(&home, &b, &[], now + 3 * 3600 + 120), None);
+        assert_eq!(due(&home, &b, &[], now + 4 * 3600).unwrap().title, "R");
+        assert_eq!(due(&home, &b, &[], now + 5 * 3600 + 180).unwrap().title, "R");
+        assert_eq!(due(&home, &b, &[], now + 5 * 3600 + 180).unwrap().title, "S");
     }
 
     #[test]
@@ -551,21 +645,21 @@ mod tests {
         let put = |from: From, at: u64| home.put("a", &Item { from, title: "t".into(), text: "x".into(), at, hops: 2 }).unwrap();
         b.paused = true;
         put(From::Itself, 0);
-        assert_eq!(due(&home, &b, later), None);
+        assert_eq!(due(&home, &b, &[], later), None);
         put(From::User, 0);
-        assert_eq!(due(&home, &b, later).unwrap().from, Some(From::User));
+        assert_eq!(due(&home, &b, &[], later).unwrap().from, Some(From::User));
         b.paused = false;
         home.pause_all(true).unwrap();
-        assert_eq!(due(&home, &b, later), None);
+        assert_eq!(due(&home, &b, &[], later), None);
         home.pause_all(false).unwrap();
         home.save_state("a", &State { runs: 24, ..home.state("a") }).unwrap();
-        assert_eq!(due(&home, &b, later), None);
+        assert_eq!(due(&home, &b, &[], later), None);
         home.save_state("a", &State { runs: 0, ..home.state("a") }).unwrap();
-        let job = due(&home, &b, later).unwrap();
+        let job = due(&home, &b, &[], later).unwrap();
         assert_eq!((job.from, job.hops), (Some(From::Itself), 2));
         put(From::Itself, later + 60);
-        assert_eq!(due(&home, &b, later).unwrap().title, "R");
-        assert_eq!(due(&home, &b, later), None);
+        assert_eq!(due(&home, &b, &[], later).unwrap().title, "R");
+        assert_eq!(due(&home, &b, &[], later), None);
     }
 
     #[test]
