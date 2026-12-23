@@ -31,19 +31,19 @@ from tasks import TASKS  # noqa: E402
 
 # The model's `bash` is this one: the first in PATH.
 BOX = """#!/bin/bash
-exec {bwrap} --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --bind {home} {home} --bind {work} {work} --unshare-net --unshare-pid \\
+exec {bwrap} --ro-bind / / --dev /dev --proc /proc --bind {tmp} /tmp --bind {home} {home} --bind {work} {work} --unshare-net --unshare-pid \\
   --die-with-parent --setenv PATH {path} --setenv HOME {home} --setenv GOFLAGS -mod=mod --chdir "$PWD" /bin/bash "$@"
 """
 
 
 def one(binary, model, name, config, limit, keep):
     top = Path(tempfile.mkdtemp(prefix="loriner-eval-", dir=os.environ.get("EVAL_TMP")))
-    work, home, box, data = (top / x for x in ("work", "home", "box", "data"))
-    for p in (work, home, box, data):
+    work, home, box, data, tmp = (top / x for x in ("work", "home", "box", "data", "tmp"))
+    for p in (work, home, box, data, tmp):
         p.mkdir()
     question, check = TASKS[name](work)
     path = os.environ["PATH"]
-    (box / "bash").write_text(BOX.format(bwrap=shutil.which("bwrap"), home=home, work=work, path=path))
+    (box / "bash").write_text(BOX.format(bwrap=shutil.which("bwrap"), home=home, work=work, tmp=tmp, path=path))
     (box / "bash").chmod(0o755)
     env = {**os.environ, "PATH": f"{box}:{path}", "HOME": str(home), "XDG_DATA_HOME": str(data), "XDG_CONFIG_HOME": str(data / "c"), "LANG": "C.UTF-8"}
     (data / "c/loriner").mkdir(parents=True)
