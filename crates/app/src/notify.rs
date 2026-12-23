@@ -21,7 +21,8 @@ const PATH: &str = "/org/freedesktop/Notifications";
 /// What a notification that is on the screen is about.
 struct Shown {
     bot: String,
-    session: String,
+    /// The conversation, or the issue of a group.
+    open: String,
     ask: Option<String>,
 }
 
@@ -60,7 +61,7 @@ async fn show(bus: Connection, home: Home, mut notes: mpsc::UnboundedReceiver<No
                 match put_up(&bus, &n).await {
                     Ok(id) => {
                         let ask = if let Said::Asks { id, .. } = &n.what { Some(id.clone()) } else { None };
-                        shown.insert(id, Shown { bot: n.bot, session: n.session, ask });
+                        shown.insert(id, Shown { bot: n.bot, open: n.on.unwrap_or(n.session), ask });
                     }
                     // Perhaps the service is not there yet: the next one is tried anew.
                     Err(e) => eprintln!("loriner: {}: {e}", tr("notis", "notification")),
@@ -79,7 +80,7 @@ async fn show(bus: Connection, home: Home, mut notes: mpsc::UnboundedReceiver<No
                     match (action.as_str(), &s.ask) {
                         ("allow", Some(ask)) => drop(home.answer(&s.bot, ask, Choice::Once)),
                         ("deny", Some(ask)) => drop(home.answer(&s.bot, ask, Choice::Deny)),
-                        _ => open(s.session.clone()),
+                        _ => open(s.open.clone()),
                     }
                 }
             }
@@ -170,7 +171,7 @@ mod tests {
         let opened = Arc::new(Mutex::new(Vec::new()));
         let to = opened.clone();
         tokio::spawn(show(ours, home, rx, move |s| to.lock().unwrap().push(s)));
-        let note = |what| Note { bot: "ada".into(), name: "Ada".into(), session: "s1".into(), what };
+        let note = |what| Note { bot: "ada".into(), name: "Ada".into(), session: "s1".into(), on: None, what };
 
         tx.send(note(Said::Asks { id: "q1".into(), text: "rm <x>".into() })).unwrap();
         let (text, actions) = sees.recv().await.unwrap();

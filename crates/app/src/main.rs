@@ -4,10 +4,13 @@
 mod agents;
 mod app;
 mod background;
+mod browser;
 mod chat;
 mod cli;
 mod cli_agents;
+mod cli_groups;
 mod composer;
+mod groups;
 mod icons;
 mod live;
 mod notify;

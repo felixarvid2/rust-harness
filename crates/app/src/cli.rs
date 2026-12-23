@@ -17,7 +17,7 @@ use loriner_core::{
 };
 use tokio::sync::mpsc;
 
-use crate::cli_agents;
+use crate::{cli_agents, cli_groups};
 
 const HELP_SV: &str = "\
 loriner – AI-agent för Linux
@@ -30,6 +30,7 @@ loriner – AI-agent för Linux
           --effort low|medium|high|max
       -q, --quiet                     bara svaret, inget om verktygen
   loriner agents …                   självständiga agenter: se `loriner agents help`
+  loriner groups …                   agenter som arbetar tillsammans: se `loriner groups help`
   loriner models [LEVERANTÖR]        leverantörer, eller en leverantörs modeller
   loriner key LEVERANTÖR             spara en API-nyckel (läses från terminalen eller en pipe)
   loriner login claude|codex|google  logga in i webbläsaren
@@ -48,6 +49,7 @@ loriner – an AI agent for Linux
           --effort low|medium|high|max
       -q, --quiet                     only the answer, nothing of the tools
   loriner agents …                   agents with a life of their own: see `loriner agents help`
+  loriner groups …                   agents that work together: see `loriner groups help`
   loriner models [PROVIDER]          providers, or the models of one
   loriner key PROVIDER               save an API key (read from the terminal or a pipe)
   loriner login claude|codex|google  sign in in the browser
@@ -67,6 +69,8 @@ pub fn run(args: &[String]) -> Option<i32> {
         "logout" => Box::pin(async move { accounts::sign_out(account(args.get(1))?).await }),
         "status" => Box::pin(status()),
         "agents" => Box::pin(cli_agents::run(rest.to_vec())),
+        "groups" => Box::pin(cli_groups::run(rest.to_vec())),
+        "browser" if rest.len() == 1 => Box::pin(std::future::ready(loriner_core::browser::keeper::main(&rest[0]))),
         "agent-tools" => Box::pin(std::future::ready(cli_agents::tools(rest))),
         "help" | "-h" | "--help" => {
             print!("{}", if swedish() { HELP_SV } else { HELP_EN });

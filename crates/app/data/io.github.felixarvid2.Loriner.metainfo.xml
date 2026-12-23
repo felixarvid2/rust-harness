@@ -8,9 +8,9 @@
   <summary xml:lang="sv">En AI-agent för Linux</summary>
   <description>
     <p>Loriner lets an AI model work in a folder you choose: it reads, writes and runs commands, and asks before anything is changed. Sign in with the Claude, ChatGPT or Google account you have, or use an API key from any of the large providers, or a model on your own computer.</p>
-    <p>Standing agents have tasks, times, a memory and skills of their own, and work while you do other things.</p>
+    <p>Standing agents have tasks, times, a memory and skills of their own, and work while you do other things. Several can work together in a group with a board, and use a browser that you can watch and take over.</p>
     <p xml:lang="sv">Loriner låter en AI-modell arbeta i en mapp du väljer: den läser, skriver och kör kommandon, och frågar innan något ändras. Logga in med ditt konto hos Claude, ChatGPT eller Google, använd en API-nyckel från någon av de stora leverantörerna, eller en modell på din egen dator.</p>
-    <p xml:lang="sv">Självständiga agenter har egna uppgifter, tider, minne och färdigheter, och arbetar medan du gör annat.</p>
+    <p xml:lang="sv">Självständiga agenter har egna uppgifter, tider, minne och färdigheter, och arbetar medan du gör annat. Flera kan arbeta tillsammans i en grupp med en tavla, och använda en webbläsare som du kan se och ta över.</p>
   </description>
   <developer id="io.github.felixarvid2">
     <name>Loriner</name>
@@ -26,6 +26,7 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.3.0" date="2026-12-23"/>
     <release version="0.2.0" date="2026-12-23"/>
     <release version="0.1.0" date="2026-12-22"/>
   </releases>

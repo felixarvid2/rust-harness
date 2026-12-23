@@ -38,6 +38,9 @@ pub struct Meta {
     /// The standing agent that this is a conversation with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// The issue of a group that it is about, KEY-3, or the group's chat, KEY.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
     /// How it went, when the agent did this by itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<Run>,
@@ -183,7 +186,7 @@ impl Session {
     pub(crate) fn new_in(folder: PathBuf, cwd: PathBuf, choice: Choice, mode: Mode) -> Self {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
         let id = format!("{:x}-{:x}", nanos, std::process::id());
-        let meta = Meta { id, title: String::new(), cwd, created: now(), updated: now(), choice, mode, agent: None, run: None };
+        let meta = Meta { id, title: String::new(), cwd, created: now(), updated: now(), choice, mode, agent: None, on: None, run: None };
         Self {
             meta,
             transcript: Transcript::default(),
@@ -314,6 +317,7 @@ impl Session {
     fn prompt(&self, text: String, images: Vec<Image>, missed: Option<String>, source: Option<Source>, config: &Config) -> Prompt {
         let own = !self.meta.choice.is_agent();
         Prompt {
+            session: self.meta.id.clone(),
             text,
             images,
             choice: self.meta.choice.clone(),
@@ -334,7 +338,7 @@ impl Session {
     /// None also when the agent has been deleted: then it is only a conversation.
     fn work(&self) -> Option<Work> {
         let bot = self.bots.load(self.meta.agent.as_ref()?).ok()?;
-        Some(Work { brief: self.bots.brief(&bot), home: self.bots.clone(), id: bot.id, allow: bot.allow, hops: self.hops })
+        Some(Work { brief: self.bots.brief(&bot), home: self.bots.clone(), id: bot.id, allow: bot.allow, hops: self.hops, on: self.meta.on.clone() })
     }
 
     /// Take in what the engine says. Returns the entry that changed.

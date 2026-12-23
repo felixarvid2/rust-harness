@@ -10,12 +10,18 @@ An AI agent for Linux, written in Rust, with an app of its own. You choose a fol
 
 ![An agent's page, with what it has done and a question that waits for an answer](docs/agents.png)
 
+![A group's board, where several agents work at the same time](docs/groups.png)
+
+![An agent's browser, which the user has taken over to sign in](docs/browser.png)
+
 *The pictures were taken with a pretend model; the change and the commands are real.*
 
 - **Sign in in the browser** with your Claude, ChatGPT (Codex) or Google (Antigravity) account.
 - **API keys** for DeepSeek, OpenCode, OpenScale, OpenRouter, Anthropic, OpenAI, Gemini, Grok, Mistral, Kimi, GLM, Qwen, MiniMax, Groq and more, or an address of your own that speaks the OpenAI, Anthropic or Gemini protocol.
 - **Models on your own computer**: Ollama, LM Studio, llama-server.
 - **Standing agents** with a name, instructions, a memory, skills and routines.
+- **Groups of agents** that share a board and a chat, and work at the same time. They can also be reached from Linear.
+- **A browser** for the agents, which you can watch and take over.
 - **The system agent and the local model** of the [LFS build](https://github.com/felixarvid2/LFS), when the app runs there.
 - A plan, changed files with undo, MCP servers, pictures, effort, and several conversations at a time.
 - The same engine in the terminal: `loriner run "…"`.
@@ -98,6 +104,46 @@ loriner agents run system-keeper "Why does the computer start slowly?"
 
 `loriner agents help` shows the rest. `loriner agents tell` is for scripts, when something other than the clock is to wake an agent.
 
+## Groups
+
+Under *Groups* several agents work together. There are two templates, a team that builds and one that looks things up, or you choose the members yourself. A group has:
+
+- **A board** with issues. Write what is to be done and give it to one of them, or to the one who leads, who may split it into parts and hand them out. An issue can wait for another. What is finished lands under *In review*, for you.
+- **A chat**, and a thread on each issue. `@name` wakes the one you mean, and they can call each other the same way.
+- **A folder** that they share. In a git project each issue gets a branch and a worktree of its own, so that many can change the code at once. Nothing is merged by itself.
+
+At most six agents work at the same time; `together` in `config.toml` changes that. A group rests after 40 runs without a word from you, and then there is a button to go on. What each member may do is set on that agent, and its questions show on the board too. Many agents cost many times as much as one.
+
+```bash
+loriner groups new build -C ~/src/my-project
+```
+
+```bash
+loriner groups add BUIL "Add a dark theme"
+```
+
+`loriner groups help` shows the rest.
+
+### From Linear
+
+An agent can be an app of its own in your [Linear](https://linear.app/developers/agents) workspace, with its own name and `@`. What is delegated to it there, or where it is mentioned, becomes an issue on the board here, and the answer is written in Linear. You need to be an admin of the workspace:
+
+1. Under the group's *Settings → Linear*, choose *Connect* by the agent, and make the app in Linear. Give it the agent's name and picture, and turn on *Client credentials*.
+2. Paste its Client ID and Client secret.
+
+Loriner asks Linear for news every fifteen seconds, since a computer at home has no address that Linear can call. So it answers only while the window or the service is running. Everyone in the workspace who can delegate to the agent can give it work on your computer: let it ask before it does something.
+
+## The browser
+
+An agent has a browser of its own for pages that need JavaScript, a login or a click. It needs Chromium, Chrome, Brave or Edge on the computer (not as a snap, which may not read the profile), runs without a window, and is started when it is needed. The globe shows what is on its screen. With *Take over* you use it yourself, to sign in or to get past something, and the agent waits until you hand it back.
+
+- It never uses your own browser's profile. Each agent has one of its own and the conversations share one; what you sign in to stays there.
+- It asks before it is used, with every step in the question. *Always allow*, or the switch in the agent's settings, is for all pages, also those where it is signed in. What a page says may try to fool it.
+- No port is opened: only programs that run as you can reach it.
+- An agent that answers through Claude's, Codex's or Google's program gets the browser when that switch is on. Ordinary conversations with those programs have only what the program itself has.
+
+`browser` in `config.toml` chooses the program, or `"off"`. Some sites turn away browsers without a window.
+
 ## In the LFS build
 
 Where `/etc/ai/agent.toml` exists, *The computer's own AI* is in the settings:
@@ -136,19 +182,24 @@ loriner run -m deepseek/deepseek-v4-pro "What does the project do?"
 | | |
 |---|---|
 | `~/.config/loriner/config.toml` | settings, providers of your own, MCP servers |
-| `~/.local/share/loriner/keys.json` | the API keys, in plain text but readable only by you |
+| `~/.local/share/loriner/keys.json` | the API keys and Linear's secrets, in plain text but readable only by you |
 | `~/.local/share/loriner/sessions/` | the conversations |
-| `~/.local/share/loriner/agents/` | the agents: `agent.toml`, `memory.md`, `skills/` and `files/` for each |
+| `~/.local/share/loriner/agents/` | the agents: `agent.toml`, `memory.md`, `skills/`, `files/` and `browser/` for each |
+| `~/.local/share/loriner/groups/` | the groups, with their boards |
+| `~/.local/share/loriner/browser/` | the conversations' browser |
+| `~/.cache/loriner/downloads/` | what the browsers have downloaded |
 
 Keys are also read from the environment (`DEEPSEEK_API_KEY` and so on). An `AGENTS.md` or `CLAUDE.md` in the folder goes along as instructions.
 
 ## The code
 
-`crates/core` is the engine without a window: providers, protocols, the agent loop, tools, the other programs' protocols and the standing agents (`bots`). `crates/app` is the window and the command line. `tools/fake_llm.py` is a pretend model to try things with, without a network and without cost.
+`crates/core` is the engine without a window: providers, protocols, the agent loop, tools, the other programs' protocols the standing agents with their groups and Linear (`bots`) and the browser (`browser`). `crates/app` is the window and the command line. `tools/fake_llm.py` is a pretend model to try things with, without a network and without cost.
 
 ```bash
 cargo test --workspace
 ```
+
+The browser's test needs a Chromium, and does nothing without one.
 
 `vendor/iced_tiny_skia` is the part of COSMIC's toolkit that draws the window, made faster; its README tells what is changed.
 
@@ -164,7 +215,7 @@ python3 tools/eval/run.py -m deepseek/deepseek-v4.1-flash -o new.jsonl
 python3 tools/eval/run.py --show old.jsonl new.jsonl
 ```
 
-The engine is made for strong models, and leaves the work to them. It has a short instruction and nine tools, does not correct, comment on or remind of anything, and the model has the last word. What it does see to:
+The engine is made for strong models, and leaves the work to them. It has a short instruction and nine tools, ten with a browser, does not correct, comment on or remind of anything, and the model has the last word. What it does see to:
 
 - Your files and your computer: what needs your yes, and that a file is not written over unread.
 - That each provider gets the conversation the way it wants it.

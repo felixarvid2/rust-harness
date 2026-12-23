@@ -102,7 +102,7 @@ impl Servers {
                     text.push_str("\n(cut here)");
                 }
                 let failed = r["isError"] == true;
-                Outcome { text: text.trim_end().into(), failed, change: None }
+                Outcome { text: text.trim_end().into(), failed, ..Outcome::default() }
             }
         }
     }

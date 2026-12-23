@@ -18,7 +18,8 @@ use similar::{DiffTag, TextDiff};
 use tokio::io::AsyncReadExt;
 
 use crate::{
-    event::{Change, Kind, Step, StepStatus},
+    browser::{self, steps},
+    event::{Change, Image, Kind, Step, StepStatus},
     permission::{Access, real},
     wire::{Spec, UNREADABLE},
 };
@@ -41,7 +42,7 @@ pub fn specs() -> Vec<Spec> {
     let s = |d: &str| json!({"type": "string", "description": d});
     let n = |d: &str| json!({"type": "integer", "description": d});
     let b = |d: &str| json!({"type": "boolean", "description": d});
-    vec![
+    let mut all = vec![
         spec("read", "Read a text file, with numbered lines, or list a folder.",
             &["path"], json!({"path": s("From the working folder, or absolute."),
                 "from": n("First line, counted from 1."), "limit": n("Number of lines, 2000 at most.")})),
@@ -67,7 +68,11 @@ pub fn specs() -> Vec<Spec> {
         spec(TASK, "Let a helper look into something and report back. It can read, search and fetch but change nothing, and knows only \
             what you write here. Several can run at once.",
             &["title", "prompt"], json!({"title": s("A few words."), "prompt": s("What to find out.")})),
-    ]
+    ];
+    if browser::program().is_some() {
+        all.push(steps::spec());
+    }
+    all
 }
 
 /// The tools that only look.
@@ -86,6 +91,7 @@ pub enum Action {
     Glob { pattern: String, path: PathBuf },
     Ls { path: PathBuf },
     Fetch { url: reqwest::Url },
+    Browser(Vec<steps::Step>),
     Plan(Vec<Step>),
     Task { title: String, prompt: String },
 }
@@ -94,6 +100,8 @@ pub enum Action {
 #[derive(Debug, Default, PartialEq)]
 pub struct Outcome {
     pub text: String,
+    /// For a model that can see.
+    pub image: Option<Image>,
     pub failed: bool,
     pub change: Option<Change>,
 }
@@ -104,7 +112,7 @@ impl Outcome {
     }
 
     pub fn failed(text: impl Into<String>) -> Self {
-        Self { text: text.into(), failed: true, change: None }
+        Self { text: text.into(), failed: true, ..Default::default() }
     }
 }
 
@@ -180,6 +188,7 @@ impl Action {
                 }
                 Action::Fetch { url }
             }
+            steps::NAME => Action::Browser(steps::parse(args, cwd)?),
             PLAN => {
                 let steps = args.get("steps").and_then(Value::as_array).ok_or("steps is missing")?;
                 let step = |s: &Value| {
@@ -205,6 +214,7 @@ impl Action {
             Action::Edit { path, .. } | Action::Write { path, .. } => Access::Write(path.clone()),
             Action::Bash { command, .. } => Access::Run(command.clone()),
             Action::Fetch { url } => Access::Web(url.host_str().unwrap_or_default().into()),
+            Action::Browser(steps) => Access::Browser(steps::hosts(steps)),
             Action::Plan(_) | Action::Task { .. } => Access::None,
         }
     }
@@ -215,7 +225,7 @@ impl Action {
             Action::Edit { .. } | Action::Write { .. } => Kind::Edit,
             Action::Bash { .. } => Kind::Run,
             Action::Grep { .. } | Action::Glob { .. } => Kind::Search,
-            Action::Fetch { .. } => Kind::Web,
+            Action::Fetch { .. } | Action::Browser(_) => Kind::Web,
             Action::Task { .. } => Kind::Agent,
             Action::Plan(_) => Kind::Other,
         }
@@ -242,6 +252,7 @@ impl Action {
             }
             Action::Glob { pattern, path } => format!("{pattern}{}", at(path)),
             Action::Fetch { url } => url.to_string(),
+            Action::Browser(steps) => steps::title(steps),
             Action::Plan(steps) => format!("{}", steps.len()),
             Action::Task { title, .. } => title.clone(),
         }
@@ -291,7 +302,7 @@ impl Action {
             Action::Bash { command, timeout } => bash(&command, cwd, timeout, more).await,
             Action::Fetch { url } => fetch(url).await,
             Action::Plan(_) => Outcome::ok("The user sees the plan."),
-            Action::Task { .. } => Outcome::failed("not possible here"),
+            Action::Task { .. } | Action::Browser(_) => Outcome::failed("not possible here"),
             quiet => {
                 let (cwd, seen) = (cwd.to_path_buf(), seen.clone());
                 tokio::task::spawn_blocking(move || quiet.on_disk(&cwd, &seen))
@@ -320,7 +331,7 @@ impl Action {
                     Ok(()) => {
                         seen.saw(Path::new(&change.path), change.after.as_bytes());
                         let text = if change.before.is_none() { "The file was created." } else { "The file was changed." };
-                        Outcome { text: text.into(), failed: false, change: Some(change) }
+                        Outcome { text: text.into(), change: Some(change), ..Default::default() }
                     }
                     Err(e) => Outcome::failed(format!("{}: {e}", change.path)),
                 };
@@ -745,7 +756,7 @@ impl Kept {
     }
 }
 
-fn floor(s: &str, mut i: usize) -> usize {
+pub fn floor(s: &str, mut i: usize) -> usize {
     if i >= s.len() {
         return s.len();
     }
@@ -943,6 +954,29 @@ pub fn image_of(bytes: &[u8]) -> Option<crate::event::Image> {
     Some(crate::event::Image { media: media.into(), base64: base64(bytes) })
 }
 
+/// The other way.
+pub fn unbase64(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let (mut bits, mut held) = (0u32, 0);
+    for b in text.bytes().filter(|b| *b != b'=') {
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        bits = bits << 6 | u32::from(v);
+        held += 6;
+        if held >= 8 {
+            held -= 8;
+            out.push((bits >> held) as u8);
+        }
+    }
+    Some(out)
+}
+
 fn base64(bytes: &[u8]) -> String {
     const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
@@ -1074,6 +1108,10 @@ mod tests {
     #[test]
     fn base64_is_right() {
         assert_eq!(base64(b"M"), "TQ==");
+        for some in [&b""[..], b"M", b"Ma", b"Man", &[0, 255, 254, 7, 63]] {
+            assert_eq!(unbase64(&base64(some)).unwrap(), some);
+        }
+        assert_eq!(unbase64("a b"), None);
         assert_eq!(base64(b"Ma"), "TWE=");
         assert_eq!(base64(b"Man"), "TWFu");
     }

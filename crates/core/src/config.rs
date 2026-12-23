@@ -58,6 +58,11 @@ pub struct Config {
     /// The system's own tools (read only) in every conversation, where the
     /// LFS build's agent is installed.
     pub system_tools: bool,
+    /// Standing agents that work at the same time. 0: as many as is usual.
+    pub together: usize,
+    /// The program that the agents browse with, "off" for none. Empty: the
+    /// first that is found.
+    pub browser: String,
     /// Text after the built-in instructions.
     pub instructions: String,
     #[serde(rename = "provider")]
@@ -215,6 +220,11 @@ impl Keys {
         self.0.get(&p.id).cloned().or_else(|| {
             p.env.iter().find_map(|k| env::var(k).ok()).map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
         })
+    }
+
+    /// One that is not for a provider.
+    pub fn named(&self, name: &str) -> Option<&str> {
+        self.0.get(name).map(String::as_str)
     }
 
     pub fn source(&self, p: &Provider) -> KeyFrom {

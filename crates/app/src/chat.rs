@@ -245,7 +245,7 @@ impl<'a> markdown::Viewer<'a, Message, cosmic::Theme, cosmic::Renderer> for Page
     }
 }
 
-fn written(c: &markdown::Content) -> El<'_> {
+pub fn written(c: &markdown::Content) -> El<'_> {
     let t = cosmic::theme::active();
     let look = markdown::Style {
         font: cosmic::font::default(),
