@@ -39,12 +39,15 @@ pub enum Kind {
 }
 
 /// A file as it was and as it became.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Change {
     pub path: String,
     /// None: the file did not exist.
     pub before: Option<String>,
     pub after: String,
+    /// The file was taken away: there is nothing after.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gone: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -112,6 +115,8 @@ pub enum Event {
     /// The system prompt that this conversation began with.
     System(String),
     Notice(String),
+    /// The agent has heard what the user wrote while it worked.
+    Heard(String),
     /// Messages to keep for the next time (our own agent loop).
     History(Vec<Msg>),
     /// The conversation was made shorter: these messages in place of all before.
@@ -134,5 +139,8 @@ pub enum Command {
     Prompt(Box<crate::engine::Prompt>),
     Compact(Box<crate::engine::Prompt>),
     Answer { id: String, choice: Choice },
+    /// For the agent to hear in the middle of its work, in place of what was
+    /// said before that it has not heard yet.
+    Steer(Option<String>),
     Cancel,
 }

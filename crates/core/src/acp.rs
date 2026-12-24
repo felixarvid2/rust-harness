@@ -392,6 +392,7 @@ fn content(v: &Value) -> (String, Option<String>) {
                     path: String::new(),
                     before: c["oldText"].as_str().map(str::to_string),
                     after: c["newText"].as_str().unwrap_or_default().into(),
+                    gone: false,
                 };
                 let name = crate::paths::short(std::path::Path::new(c["path"].as_str().unwrap_or_default()));
                 diffs.push(format!("# {name}\n{}", crate::tools::diff(&change)));

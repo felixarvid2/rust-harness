@@ -18,6 +18,7 @@ use loriner_core::{
     models::{self, Model},
     paths,
     providers::{Provider, Wire},
+    search,
     words::{Language, speak, tr},
 };
 use tokio::sync::mpsc;
@@ -35,12 +36,13 @@ pub enum Tab {
     Mail,
     System,
     Tools,
+    Usage,
     General,
 }
 
 impl Tab {
     pub fn all() -> Vec<Tab> {
-        let mut all = vec![Tab::Accounts, Tab::Models, Tab::Mail, Tab::System, Tab::Tools, Tab::General];
+        let mut all = vec![Tab::Accounts, Tab::Models, Tab::Mail, Tab::System, Tab::Tools, Tab::Usage, Tab::General];
         all.retain(|t| *t != Tab::System || loriner_core::system::present());
         all
     }
@@ -51,7 +53,8 @@ impl Tab {
             Tab::Models => tr("API-nycklar", "API keys"),
             Tab::Mail => tr("E-post", "Mail"),
             Tab::System => tr("Datorns egen AI", "The computer's own AI"),
-            Tab::Tools => tr("Verktyg (MCP)", "Tools (MCP)"),
+            Tab::Tools => tr("Verktyg", "Tools"),
+            Tab::Usage => tr("Förbrukning", "Usage"),
             Tab::General => tr("Allmänt", "General"),
         }
     }
@@ -63,6 +66,7 @@ impl Tab {
             Tab::Mail => Icon::Letter,
             Tab::System => Icon::Chip,
             Tab::Tools => Icon::Plug,
+            Tab::Usage => Icon::Chart,
             Tab::General => Icon::Sliders,
         }
     }
@@ -97,6 +101,10 @@ pub enum Message {
     CustomModels(String),
     AddCustom,
     RemoveCustom(String),
+    // the search of the web
+    Searched(String, Result<usize, String>),
+    SearchAt(String),
+    SaveSearchAt,
     // the rest
     SystemTools(bool),
     ServerName(String),
@@ -149,6 +157,8 @@ pub struct Settings {
     key_text: String,
     trying: HashSet<String>,
     tried: HashMap<String, Result<usize, String>>,
+    /// The address of a SearXNG, while it is written.
+    search_at: String,
     form: Form,
     server: (String, String, String),
     pub mail: crate::mail::Form,
@@ -172,6 +182,7 @@ impl Settings {
             key_text: String::new(),
             trying: HashSet::new(),
             tried: HashMap::new(),
+            search_at: String::new(),
             form: Form::default(),
             server: Default::default(),
             mail: Default::default(),
@@ -378,7 +389,7 @@ impl App {
                     local: false,
                     custom: true,
                 };
-                if id.is_empty() || self.config.provider(&id).is_some() {
+                if id.is_empty() || self.config.provider(&id).is_some() || search::service(&id).is_some() {
                     return self.toast(tr("Namnet saknas eller är upptaget.", "The name is missing or taken."));
                 }
                 if let Err(e) = p.check() {
@@ -431,6 +442,20 @@ impl App {
                 self.config.mcp.remove(&name);
                 self.save_config();
             }
+            Message::Searched(id, r) => {
+                s.trying.remove(&id);
+                s.tried.insert(id, r);
+            }
+            Message::SearchAt(t) => s.search_at = t,
+            Message::SaveSearchAt => {
+                let at = std::mem::take(&mut s.search_at).trim().to_string();
+                self.config.search = if at.is_empty() || at.contains("://") { at } else { format!("https://{at}") };
+                s.tried.remove(SEARXNG);
+                self.save_config();
+                if !self.config.search.is_empty() {
+                    return self.try_search(SEARXNG);
+                }
+            }
             Message::Language(l) => {
                 speak(l);
                 self.config.language = l;
@@ -458,10 +483,23 @@ impl App {
 
     /// Fetching the list of models shows whether the key is good.
     fn try_key(&mut self, id: &str) -> Task<All> {
-        let Some(p) = self.config.provider(id) else { return Task::none() };
+        let Some(p) = self.config.provider(id) else { return self.try_search(id) };
         self.settings.trying.insert(id.into());
         self.settings.tried.remove(id);
         self.fetch(&p, true)
+    }
+
+    /// And searching for something shows whether that works.
+    fn try_search(&mut self, id: &str) -> Task<All> {
+        let mut config = self.config.clone();
+        if id != SEARXNG {
+            config.search = id.into();
+        }
+        let Some(e) = search::engine(&config, &self.keys) else { return Task::none() };
+        self.settings.trying.insert(id.into());
+        self.settings.tried.remove(id);
+        let id = id.to_string();
+        cosmic::task::future(async move { say(Message::Searched(id, e.search("loriner").await.map(|h| h.len()))) })
     }
 }
 
@@ -482,6 +520,7 @@ pub fn view(a: &App, tab: Tab) -> El<'_> {
         Tab::Mail => crate::mail::view(a),
         Tab::System => system(a),
         Tab::Tools => tools(a),
+        Tab::Usage => crate::spent::view(a),
         Tab::General => general(a),
     };
     let mut all = column![].spacing(12).width(Length::Fill);
@@ -632,7 +671,10 @@ fn provider<'a>(a: &'a App, p: &'a Provider) -> El<'a> {
         soft(tr("Provar nyckeln…", "Trying the key…")).into()
     } else {
         match (s.tried.get(&p.id), &from) {
-            (Some(Ok(n)), _) => row![dot(7.0, good), soft(format!("{} {n} {}", tr("Fungerar:", "It works:"), tr("modeller", "models")))].spacing(7).align_y(Alignment::Center).into(),
+            (Some(Ok(n)), _) => row![dot(7.0, good), soft(match search::service(&p.id) {
+                Some(_) => tr("Fungerar", "It works").to_string(),
+                None => format!("{} {n} {}", tr("Fungerar:", "It works:"), tr("modeller", "models")),
+            })].spacing(7).align_y(Alignment::Center).into(),
             (Some(Err(e)), _) => painted(text::caption(e.as_str()), in_bad).wrapping(Wrapping::WordOrGlyph).into(),
             (None, KeyFrom::Saved) => row![dot(7.0, good), soft(tr("Nyckel sparad", "Key saved"))].spacing(7).align_y(Alignment::Center).into(),
             (None, KeyFrom::Environment) => row![dot(7.0, good), soft(tr("Nyckel från miljön", "Key from the environment"))].spacing(7).align_y(Alignment::Center).into(),
@@ -785,8 +827,55 @@ fn system(a: &App) -> El<'_> {
     .into()
 }
 
+const SEARXNG: &str = "searxng";
+
+/// What the agents search the web with.
+fn searching(a: &App) -> El<'_> {
+    let s = &a.settings;
+    let with = match search::engine(&a.config, &a.keys) {
+        Some(e) => format!("{} {}.", tr("Agenterna söker med", "The agents search with"), e.name),
+        None => tr("Med en av de här kan agenterna söka på nätet.", "With one of these, the agents can search the web.").into(),
+    };
+    let mut all = column![
+        text::heading(tr("Webbsökning", "Web search")),
+        soft(format!(
+            "{with} {}",
+            tr(
+                "De frågar inte först, och det de söker efter skickas till tjänsten. Claude, Codex och Google söker med sitt eget.",
+                "They do not ask first, and what they search for is sent to the service. Claude, Codex and Google search with their own.",
+            )
+        ))
+        .wrapping(Wrapping::WordOrGlyph)
+        .width(Length::Fill),
+    ]
+    .spacing(10);
+    for p in search::services() {
+        all = all.push(provider(a, p));
+    }
+    let at = a.config.search.as_str();
+    let own = at.contains("://");
+    let state: El = match s.tried.get(SEARXNG) {
+        _ if s.trying.contains(SEARXNG) => soft(tr("Provar…", "Trying…")).into(),
+        Some(Err(e)) => painted(text::caption(e.as_str()), in_bad).wrapping(Wrapping::WordOrGlyph).into(),
+        _ if own => row![dot(7.0, good), one(soft(at))].spacing(7).align_y(Alignment::Center).into(),
+        _ => soft(tr("En egen söktjänst, utan nyckel", "A search service of your own, without a key")).into(),
+    };
+    let mut line = row![tile("SearXNG", 32.0), column![text::heading("SearXNG"), state].width(Length::Fill)].spacing(12).align_y(Alignment::Center);
+    if own {
+        // The field is empty: nothing is what is saved.
+        line = line.push(sign(Icon::Trash, tr("Ta bort", "Remove"), QUIET, say(Message::SaveSearchAt)));
+        return all.push(card(line)).into();
+    }
+    let field = text_input::text_input("https://searx…", s.search_at.as_str())
+        .on_input(|t| say(Message::SearchAt(t)))
+        .on_submit(|_| say(Message::SaveSearchAt))
+        .width(Length::Fill);
+    let save = row![field, word(None, tr("Spara", "Save"), NORMAL, say(Message::SaveSearchAt))].spacing(8).align_y(Alignment::Center);
+    all.push(card(column![line, save].spacing(10))).into()
+}
+
 fn tools(a: &App) -> El<'_> {
-    let mut all = column![about(tr(
+    let mut all = column![searching(a), space::vertical().height(8), text::heading("MCP"), about(tr(
         "MCP-servrar ger modellerna fler verktyg. De startas som program på den här datorn och gäller från nästa samtal.",
         "MCP servers give the models more tools. They are started as programs on this computer, and hold from the next conversation.",
     ))]

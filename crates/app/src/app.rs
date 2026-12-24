@@ -13,7 +13,7 @@ use cosmic::{
     iced::{
         Event as Happening, Subscription, event as happenings,
         keyboard::{self, Key, key::Named},
-        widget::scrollable::Viewport,
+        widget::scrollable::{AbsoluteOffset, Viewport},
     },
     widget::{self, text_editor, toaster::{Toast, Toasts}},
 };
@@ -39,7 +39,9 @@ use crate::{
     live::Live,
     picker, settings,
     settings::{Settings, Tab},
-    side, style,
+    side,
+    steady::steady,
+    style,
 };
 
 pub const APP_ID: &str = "io.github.felixarvid2.Loriner";
@@ -54,6 +56,8 @@ pub enum Menu {
     Mode,
     Effort,
     Context,
+    /// What can be done with a conversation.
+    Talk,
 }
 
 /// The models of a provider or an agent.
@@ -83,12 +87,24 @@ pub enum Message {
     Compact,
     PutBack(String),
     Again,
+    /// Before this question: ask whether to go there, and then go.
+    Back(Option<usize>),
+    ReallyBack(bool),
+    Forward,
+    /// Another conversation that begins as this one, up to here.
+    Branch(usize),
+    Later,
     // the list of them
     New(Option<PathBuf>),
     Open(String),
     Delete(Option<String>),
     ReallyDelete(String),
     MoreTalks,
+    Rename(String),
+    Renamed,
+    Pin,
+    CopyAll,
+    Export,
     // what is chosen for it
     Menu(Option<Menu>),
     Folder(PathBuf),
@@ -123,6 +139,10 @@ pub enum Message {
     ShowSettings(Option<Tab>),
     Agents(agents::Message),
     Groups(groups::Message),
+    Hint(crate::hint::Message),
+    Find(crate::find::Message),
+    Repo(crate::repo::Message),
+    Spent(crate::spent::Message),
     Browser(browser::Message),
     Mail(crate::mail::Message),
     None,
@@ -152,6 +172,12 @@ pub struct App {
     /// Providers that are shown with all of their models.
     pub more: HashSet<String>,
     pub deleting: Option<String>,
+    /// The new name of the conversation on the screen, while it is written.
+    pub renaming: Option<String>,
+    pub hints: crate::hint::Hints,
+    pub finding: crate::find::Finding,
+    pub repo: crate::repo::Repo,
+    pub spent: crate::spent::Spent,
     pub problem: Option<String>,
     pub settings: Settings,
     pub tab: Option<Tab>,
@@ -169,6 +195,10 @@ pub fn editor_id() -> widget::Id {
 
 pub fn search_id() -> widget::Id {
     widget::Id::new("search")
+}
+
+pub fn name_id() -> widget::Id {
+    widget::Id::new("name")
 }
 
 pub fn chat_id() -> widget::Id {
@@ -259,7 +289,7 @@ impl App {
         cosmic::iced::widget::operation::snap_to_end(chat_id())
     }
 
-    fn focus(&self) -> Task<Message> {
+    pub fn focus(&self) -> Task<Message> {
         cosmic::iced::widget::operation::focus(editor_id())
     }
 
@@ -282,15 +312,16 @@ impl App {
         self.tab = None;
         self.agents.page = None;
         self.deleting = None;
+        self.renaming = None;
+        self.hints.close();
+        self.repo.here = loriner_core::git::is_repo(&self.now.session.meta.cwd);
         self.problem = None;
         if self.narrow() {
             self.side = None;
         }
         self.seen_news();
         self.look_up();
-        let title = self.now.session.meta.title.clone();
-        let title = if title.is_empty() { "Loriner".into() } else { format!("{title} – Loriner") };
-        let window = self.name_window(title);
+        let window = self.named();
         Task::batch([window, self.end(), self.focus()])
     }
 
@@ -303,6 +334,22 @@ impl App {
         });
         let choice = self.config.choice.clone().unwrap_or_else(|| self.choice().clone());
         self.show(Live::new(Session::new(folder, choice, self.config.mode)))
+    }
+
+    /// This conversation has changed: the others need not be read again for that.
+    fn know(&mut self, meta: Meta) {
+        if meta.agent.is_some() {
+            return self.list();
+        }
+        self.metas.retain(|m| m.id != meta.id);
+        let at = self.metas.partition_point(|m| (m.updated, m.created) > (meta.updated, meta.created));
+        self.metas.insert(at, meta);
+    }
+
+    /// The name of the window is that of the conversation.
+    fn named(&mut self) -> Task<Message> {
+        let title = self.now.session.meta.title.clone();
+        self.name_window(if title.is_empty() { "Loriner".into() } else { format!("{title} – Loriner") })
     }
 
     /// Those with the standing agents are on their own pages.
@@ -324,9 +371,11 @@ impl App {
             return self.update_picker(true);
         }
         self.problem = None;
+        self.hints.close();
+        // "/name" stands for a prompt that is saved somewhere.
+        let text = loriner_core::kit::whole(&self.now.session.meta.cwd, &text).unwrap_or(text);
         if self.now.busy() {
-            let next = &mut self.now.next;
-            *next = Some(next.take().map_or(text.clone(), |n| format!("{n}\n\n{text}")));
+            self.now.say_meanwhile(text);
             self.now.editor = text_editor::Content::new();
             return Task::none();
         }
@@ -343,7 +392,7 @@ impl App {
             self.config.worked_in(self.now.session.meta.cwd.clone());
             self.save_config();
         }
-        self.list();
+        self.know(self.now.session.meta.clone());
         let title = if first { self.name_window(format!("{} – Loriner", self.now.session.meta.title)) } else { Task::none() };
         Task::batch([task, title, self.end()])
     }
@@ -354,6 +403,7 @@ impl App {
             Some(id) => self.others.get_mut(id).ok_or("no such conversation")?,
             None => &mut self.now,
         };
+        self.repo.wait(&live.session.meta)?;
         let source = choose::source(&live.session.meta.choice, &self.config, &self.keys)?;
         live.ask(text, source, &self.config)
     }
@@ -444,6 +494,7 @@ impl App {
     fn shortcut(&mut self, key: char) -> Task<Message> {
         match key {
             'n' => self.new_chat(None),
+            'f' => self.update_find(crate::find::Message::Open(!self.finding.open)),
             'k' => {
                 let open = !self.picker;
                 self.update_picker(open)
@@ -459,7 +510,7 @@ impl App {
         }
     }
 
-    fn update_all(&mut self, message: Message) -> Task<Message> {
+    pub fn update_all(&mut self, message: Message) -> Task<Message> {
         let task = self.updated(message);
         if self.tab.is_some() || !matches!(self.agents.page, Some(agents::Page::Browser(_))) {
             self.agents.watched.let_go();
@@ -472,14 +523,19 @@ impl App {
     fn updated(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::None => {}
-            Message::Edit(action) => self.now.editor.perform(action),
+            Message::Edit(action) => {
+                let scrolls = matches!(action, text_editor::Action::Scroll { .. });
+                self.now.editor.perform(action);
+                if !scrolls {
+                    return self.hint();
+                }
+            }
             Message::Send => {
                 let text = self.now.editor.text();
                 return self.send(text.trim_end().to_string());
             }
             Message::Say(text) => {
-                self.now.editor = text_editor::Content::with_text(&text);
-                self.now.editor.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+                self.now.write(&text);
                 return self.focus();
             }
             Message::Stop => self.now.stop(),
@@ -514,8 +570,13 @@ impl App {
                 }
                 let mut tasks = Vec::new();
                 if ended && taken != Ok(false) {
-                    self.list();
+                    if let Some(m) = self.live(&id).map(|l| l.session.meta.clone()) {
+                        self.know(m);
+                    }
                     tasks.push(self.go_on(&id));
+                    if here && self.agents.page == Some(agents::Page::Changes) {
+                        tasks.push(self.look_at_repo());
+                    }
                 }
                 if follow {
                     tasks.push(self.end());
@@ -534,6 +595,39 @@ impl App {
                 }
             }
             Message::Earlier => self.now.earlier(),
+            Message::Later => self.now.later(),
+            Message::Back(None) => self.now.going = None,
+            Message::Back(Some(entry)) => {
+                let files = self.now.session.changed_since(entry);
+                self.now.going = Some((entry, files));
+            }
+            Message::ReallyBack(files) => {
+                let Some((entry, _)) = self.now.going.take() else { return Task::none() };
+                if self.now.busy() {
+                    return Task::none();
+                }
+                return match self.now.back(entry, files) {
+                    Ok(left) => self.turned(&left),
+                    Err(e) => self.toast(e),
+                };
+            }
+            Message::Forward => {
+                if self.now.busy() {
+                    return Task::none();
+                }
+                return match self.now.forward() {
+                    Ok(left) => self.turned(&left),
+                    Err(e) => self.toast(e),
+                };
+            }
+            Message::Branch(entry) => match self.now.session.branch(entry) {
+                Ok(s) => {
+                    self.know(s.meta.clone());
+                    let told = self.toast(tr("Ett nytt samtal härifrån. Det gamla är kvar.", "A new conversation from here. The old one remains."));
+                    return Task::batch([self.show(Live::new(s)), told]);
+                }
+                Err(e) => return self.toast(e),
+            },
             Message::Scrolled(v) => {
                 let left = v.content_bounds().height - v.bounds().height - v.absolute_offset().y;
                 if self.now.scrolled(v.bounds().height, v.content_bounds().height, left) {
@@ -541,7 +635,7 @@ impl App {
                 }
             }
             Message::ToEnd => {
-                self.now.follow = true;
+                self.now.go_to_end();
                 return self.end();
             }
             Message::Tick => {}
@@ -589,7 +683,49 @@ impl App {
                 }
             }
             Message::MoreTalks => self.talks += side::TALKS,
-            Message::Delete(id) => self.deleting = id,
+            Message::Delete(id) => {
+                self.menu = None;
+                self.renaming = None;
+                self.deleting = id;
+            }
+            Message::Rename(name) => {
+                self.menu = None;
+                self.deleting = None;
+                let first = self.renaming.replace(name).is_none();
+                if first {
+                    return widget::text_input::focus(name_id());
+                }
+            }
+            Message::Renamed => {
+                let name = self.renaming.take().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
+                if !name.is_empty() {
+                    self.now.session.meta.title = name;
+                    self.meta_changed();
+                }
+                return Task::batch([self.named(), self.focus()]);
+            }
+            Message::Pin => {
+                self.menu = None;
+                let m = &mut self.now.session.meta;
+                m.pinned = !m.pinned;
+                self.meta_changed();
+            }
+            Message::CopyAll => {
+                self.menu = None;
+                let text = self.as_markdown();
+                return self.update_all(Message::Copy(text));
+            }
+            Message::Export => {
+                self.menu = None;
+                let (text, name) = (self.as_markdown(), self.now.session.meta.title.replace(['/', '\0'], "-"));
+                return cosmic::task::future(async move {
+                    match save(&format!("{name}.md"), &text).await {
+                        Ok(true) => Message::Toast(tr("Sparat.", "Saved.").into()),
+                        Ok(false) => Message::None,
+                        Err(e) => Message::Toast(e),
+                    }
+                });
+            }
             Message::ReallyDelete(id) => {
                 self.deleting = None;
                 self.others.remove(&id);
@@ -620,6 +756,7 @@ impl App {
                 }
                 self.menu = None;
                 self.now.session.meta.cwd = f.canonicalize().unwrap_or(f);
+                self.repo.here = loriner_core::git::is_repo(&self.now.session.meta.cwd);
                 return self.focus();
             }
             Message::Browse => {
@@ -727,6 +864,12 @@ impl App {
             // The keyboard is the page's.
             Message::Escape | Message::Shortcut(_) if self.agents.watched.held => {}
             Message::Escape => {
+                if self.finding.open {
+                    return self.update_find(crate::find::Message::Open(false));
+                }
+                if self.hints.close() || self.now.going.take().is_some() || self.renaming.take().is_some() {
+                    return self.focus();
+                }
                 if self.picker {
                     return self.update_picker(false);
                 }
@@ -752,7 +895,8 @@ impl App {
                     if self.narrow() {
                         self.side = None;
                     }
-                    return self.settings.look(false).map(Message::Settings);
+                    let look = self.settings.look(false).map(Message::Settings);
+                    return if tab == Some(Tab::Usage) { Task::batch([look, self.count_spent()]) } else { look };
                 }
                 return self.focus();
             }
@@ -760,10 +904,47 @@ impl App {
             Message::Agents(m) => return self.update_agents(m),
             Message::Groups(m) => return self.update_groups(m),
             Message::Browser(m) => return self.update_browser(m),
+            Message::Hint(m) => return self.update_hints(m),
+            Message::Find(m) => return self.update_find(m),
+            Message::Repo(m) => return self.update_repo(m),
+            Message::Spent(m) => return self.update_spent(m),
             Message::Mail(m) => return self.update_mail(m),
         }
         Task::none()
     }
+
+    /// The conversation went back or forward. Some files may be as they were.
+    fn turned(&mut self, left: &[String]) -> Task<Message> {
+        self.know(self.now.session.meta.clone());
+        let told = match left {
+            [] => Task::none(),
+            left => self.toast(format!("{} {}", tr("Rördes inte:", "Not touched:"), left.join(", "))),
+        };
+        Task::batch([told, self.end(), self.focus()])
+    }
+
+    fn meta_changed(&mut self) {
+        if let Err(e) = self.now.session.save_meta() {
+            self.problem = Some(e);
+        }
+        self.know(self.now.session.meta.clone());
+    }
+
+    fn as_markdown(&self) -> String {
+        loriner_core::transcript::markdown(&self.now.session.meta.title, &self.now.session.transcript.entries)
+    }
+}
+
+/// Where the user wants it. False: nowhere.
+async fn save(name: &str, text: &str) -> Result<bool, String> {
+    use cosmic::dialog::file_chooser::{Error, save::Dialog};
+    let to = match Dialog::new().title(tr("Spara samtalet", "Save the conversation").into()).file_name(name.to_string()).save_file().await {
+        Ok(r) => r.url().and_then(|u| u.to_file_path().ok()),
+        Err(Error::Cancelled) => None,
+        Err(e) => return Err(format!("{}: {e}", tr("Filväljaren svarar inte", "The file chooser does not answer"))),
+    };
+    let Some(to) = to else { return Ok(false) };
+    std::fs::write(&to, text).map(|()| true).map_err(|e| format!("{}: {e}", to.display()))
 }
 
 pub async fn first(config: Config, keys: Keys) -> Message {
@@ -868,6 +1049,11 @@ impl cosmic::Application for App {
             providers,
             more: HashSet::new(),
             deleting: None,
+            renaming: None,
+            hints: Default::default(),
+            finding: Default::default(),
+            repo: Default::default(),
+            spent: Default::default(),
             problem: config_error.or(keys_error),
             tab: None,
             agents: Agents::new(),
@@ -876,6 +1062,7 @@ impl cosmic::Application for App {
             width: crate::SIZE.0,
             toasts: Toasts::new(Message::CloseToast),
         };
+        app.repo.here = loriner_core::git::is_repo(&app.now.session.meta.cwd);
         app.look_up();
         app.list();
         let mut tasks = vec![app.name_window("Loriner".into()), agents::keep_going()];
@@ -908,6 +1095,9 @@ impl cosmic::Application for App {
         if self.tab.is_none() && self.agents.page.is_none() && self.agents.browsing.contains(&of) {
             all.push(browser::button(&of, Some(m.id.clone())));
         }
+        if self.repo.here && self.tab.is_none() && self.agents.page.is_none() && !self.now.session.is_empty() {
+            all.push(style::sign(Icon::Branch, tr("Ändringar och commits", "Changes and commits"), style::QUIET, Message::Repo(crate::repo::Message::Show)));
+        }
         let any = !self.now.session.transcript.plan.is_empty() || !self.now.session.changes.is_empty();
         if any && self.tab.is_none() && self.agents.page.is_none() && !self.narrow() {
             let look = if self.panel_shown() { style::CHOSEN } else { style::QUIET };
@@ -917,7 +1107,7 @@ impl cosmic::Application for App {
     }
 
     fn dialog(&self) -> Option<Element<'_, Message>> {
-        self.picker.then(|| picker::view(self))
+        if self.finding.open { Some(crate::find::view(self)) } else { self.picker.then(|| picker::view(self)) }
     }
 
     fn view(&self) -> Element<'_, Message> {
@@ -926,7 +1116,7 @@ impl cosmic::Application for App {
             (None, Some(page)) => agents::view(self, page),
             (None, None) => composer::with(self, chat::view(self)),
         };
-        widget::toaster(&self.toasts, side::around(self, main))
+        steady(widget::toaster(&self.toasts, side::around(self, main)))
     }
 
     fn on_window_resize(&mut self, _: cosmic::iced::window::Id, width: f32, _: f32) {
@@ -944,7 +1134,7 @@ impl cosmic::Application for App {
             {
                 let c = c.chars().next()?;
                 // What a text field has use for is its own.
-                (status == happenings::Status::Ignored || "nkb,yd".contains(c)).then_some(Message::Shortcut(c))
+                (status == happenings::Status::Ignored || "nkb,ydf".contains(c)).then_some(Message::Shortcut(c))
             }
             _ => None,
         })];
@@ -961,7 +1151,18 @@ impl cosmic::Application for App {
     }
 
     fn update(&mut self, message: Message) -> app::Task<Message> {
-        self.update_all(message).map(cosmic::Action::App)
+        let talk = |a: &Self| a.tab.is_none() && a.agents.page.is_none();
+        let away = !talk(self);
+        let mut then = self.update_all(message);
+        // Coming back to the conversation, it is where it was.
+        if away && talk(self) {
+            let place = match self.now.follow {
+                true => self.end(),
+                false => cosmic::iced::widget::operation::scroll_to(chat_id(), AbsoluteOffset { x: 0.0, y: self.now.top }),
+            };
+            then = Task::batch([then, place]);
+        }
+        then.map(cosmic::Action::App)
     }
 }
 

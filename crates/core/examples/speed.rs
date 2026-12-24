@@ -76,7 +76,7 @@ fn long_talk(dir: &Path, turns: usize) -> String {
             e.push(Event::History(vec![Msg { role: Role::Assistant, parts: vec![call], from: Some("deepseek".into()) },
                 Msg { role: Role::User, parts: vec![result], from: None }]));
         }
-        e.push(Event::Changed(Change { path: format!("{}/f{}.rs", dir.display(), t % 9), before: Some(file.clone()), after: file.replacen("step 7", "step x", 1) }));
+        e.push(Event::Changed(Change { path: format!("{}/f{}.rs", dir.display(), t % 9), before: Some(file.clone()), after: file.replacen("step 7", "step x", 1), gone: false }));
         e.push(Event::Text(format!("# Done\n\nI changed **step {t}**:\n\n```rust\n{}```\n\n- one\n- two\n", code(12))));
         e.push(Event::Done);
         for e in e {

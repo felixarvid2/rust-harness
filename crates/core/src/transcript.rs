@@ -226,6 +226,11 @@ impl Transcript {
                 self.entries.push(Entry::Notice(n.clone()));
                 self.last()
             }
+            Event::Heard(text) => {
+                self.end_thinking();
+                self.entries.push(Entry::User { text: text.clone(), images: 0 });
+                self.last()
+            }
             Event::Compacted(_) => {
                 self.totals.held = 0;
                 None
@@ -314,6 +319,32 @@ fn keep_end(s: &mut String, most: usize) {
     }
 }
 
+/// The conversation as a text to keep or to send: what was said, and one line
+/// for each thing that was done.
+pub fn markdown(title: &str, entries: &[Entry]) -> String {
+    let mut out = format!("# {title}\n");
+    let mut doing = false;
+    for e in entries {
+        let was = std::mem::replace(&mut doing, matches!(e, Entry::Tool { .. }));
+        match e {
+            Entry::User { text, .. } => {
+                out.push_str("\n---\n\n");
+                text.lines().for_each(|l| out.push_str(&format!("> {l}\n")));
+            }
+            Entry::Text(t) => out.push_str(&format!("\n{}\n", t.trim())),
+            Entry::Tool { tool, state, .. } => {
+                let how = if *state == State::Ok { "" } else { " ✗" };
+                // A title may hold the mark that is put around it.
+                let title = tool.title.replace('`', "'");
+                out.push_str(&format!("{}- {} `{title}`{how}\n", if was { "" } else { "\n" }, tool.name));
+            }
+            Entry::Error(e) => out.push_str(&format!("\n**{e}**\n")),
+            Entry::Thinking { .. } | Entry::Notice(_) | Entry::End { .. } => doing = was,
+        }
+    }
+    out
+}
+
 /// What was said, as text for another agent that was not there.
 pub fn retell(entries: &[Entry], most: usize) -> Option<String> {
     let mut parts = Vec::new();
@@ -371,6 +402,13 @@ mod tests {
         assert_eq!((t.totals.held, t.totals.window, t.totals.usage.input), (15, Some(100), 20));
         assert_eq!(t.settled(), 6);
         assert!(!t.busy());
+    }
+
+    #[test]
+    fn as_markdown() {
+        let used = Entry::Tool { tool: tool("1"), output: "x".into(), diff: None, state: State::Ok, took: 1 };
+        let e = [Entry::User { text: "a\nb".into(), images: 0 }, used.clone(), Entry::Notice("n".into()), used, Entry::Text("svar".into())];
+        assert_eq!(markdown("T", &e), "# T\n\n---\n\n> a\n> b\n\n- bash `ls`\n- bash `ls`\n\nsvar\n");
     }
 
     #[test]

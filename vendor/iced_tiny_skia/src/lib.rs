@@ -3,10 +3,13 @@
 pub mod window;
 
 pub mod clip;
+mod cover;
+pub mod damage;
 mod engine;
 mod layer;
 mod primitive;
 mod settings;
+mod shape;
 mod text;
 
 #[cfg(feature = "image")]
@@ -34,6 +37,7 @@ use crate::core::{
     Background, Color, Font, Pixels, Point, Rectangle, Size, Transformation,
 };
 use crate::clip::Clip;
+use crate::clip::Pixels as PixelBounds;
 use crate::engine::Engine;
 use crate::graphics::Viewport;
 use crate::graphics::compositor;
@@ -78,119 +82,163 @@ impl Renderer {
 
         self.layers.flush();
 
+        let layers = self.layers.as_slice();
+
         for &damage_bounds in damage {
-            let damage_bounds = damage_bounds * scale_factor;
+            let region = PixelBounds::of(damage_bounds * scale_factor)
+                .within(pixels.width(), pixels.height());
 
-            let path = tiny_skia::PathBuilder::from_rect(
-                tiny_skia::Rect::from_xywh(
-                    damage_bounds.x,
-                    damage_bounds.y,
-                    damage_bounds.width,
-                    damage_bounds.height,
-                )
-                .expect("Create damage rectangle"),
+            draw_region(
+                &mut self.engine,
+                layers,
+                (layers.len(), 0),
+                pixels,
+                clip,
+                scale_factor,
+                region,
+                background_color,
             );
+        }
 
-            pixels.fill_path(
-                &path,
-                &tiny_skia::Paint {
-                    shader: tiny_skia::Shader::SolidColor(engine::into_color(
-                        background_color,
-                    )),
-                    anti_alias: false,
-                    blend_mode: tiny_skia::BlendMode::Source,
-                    ..Default::default()
-                },
-                tiny_skia::FillRule::default(),
-                tiny_skia::Transform::identity(),
-                None,
-            );
+        self.engine.trim();
+    }
+}
 
-            for layer in self.layers.iter() {
-                let Some(layer_bounds) =
-                    damage_bounds.intersection(&(layer.bounds * scale_factor))
+/// Draws all that comes before `until` in a region: first what is around the
+/// largest thing there that covers what is under it, and then from that on.
+fn draw_region(
+    engine: &mut Engine,
+    layers: &[Layer],
+    until: cover::Place,
+    pixels: &mut tiny_skia::PixmapMut<'_>,
+    clip: &mut Clip,
+    scale_factor: f32,
+    region: PixelBounds,
+    background_color: Color,
+) {
+    if region.is_empty() {
+        return;
+    }
+
+    let from = match cover::find(layers, until, scale_factor, region) {
+        Some((place, hole)) => {
+            for part in cover::around(region, hole) {
+                draw_region(
+                    engine,
+                    layers,
+                    place,
+                    pixels,
+                    clip,
+                    scale_factor,
+                    part,
+                    background_color,
+                );
+            }
+
+            place
+        }
+        None => {
+            shape::clear(background_color, pixels, region);
+            (0, 0)
+        }
+    };
+
+    let region = region.rectangle();
+
+    for (i, layer) in layers.iter().enumerate().skip(from.0) {
+        if i > until.0 {
+            break;
+        }
+
+        let Some(layer_bounds) =
+            region.intersection(&(layer.bounds * scale_factor))
+        else {
+            continue;
+        };
+
+        let first = if i == from.0 { from.1 } else { 0 };
+        let last = if i == until.0 { until.1 } else { layer.quads.len() };
+        let quads = &layer.quads[first..last];
+
+        if !quads.is_empty() {
+            let render_span = debug::render(debug::Primitive::Quad);
+            for (quad, background) in quads {
+                engine.draw_quad(
+                    quad,
+                    background,
+                    Transformation::scale(scale_factor),
+                    pixels,
+                    clip,
+                    layer_bounds,
+                );
+            }
+            render_span.finish();
+        }
+
+        // The rest of the layer comes after what it is drawn up to.
+        if i == until.0 {
+            break;
+        }
+
+        if !layer.primitives.is_empty() {
+            let render_span = debug::render(debug::Primitive::Triangle);
+
+            for group in &layer.primitives {
+                let Some(group_bounds) = (group.clip_bounds()
+                    * scale_factor)
+                    .intersection(&layer_bounds)
                 else {
                     continue;
                 };
 
-                if !layer.quads.is_empty() {
-                    let render_span = debug::render(debug::Primitive::Quad);
-                    for (quad, background) in &layer.quads {
-                        self.engine.draw_quad(
-                            quad,
-                            background,
-                            Transformation::scale(scale_factor),
-                            pixels,
-                            clip,
-                            layer_bounds,
-                        );
-                    }
-                    render_span.finish();
-                }
-
-                if !layer.primitives.is_empty() {
-                    let render_span = debug::render(debug::Primitive::Triangle);
-
-                    for group in &layer.primitives {
-                        let Some(group_bounds) = (group.clip_bounds()
-                            * scale_factor)
-                            .intersection(&layer_bounds)
-                        else {
-                            continue;
-                        };
-
-                        for primitive in group.as_slice() {
-                            self.engine.draw_primitive(
-                                primitive,
-                                Transformation::scale(scale_factor)
-                                    * group.transformation(),
-                                pixels,
-                                clip,
-                                group_bounds,
-                            );
-                        }
-                    }
-
-                    render_span.finish();
-                }
-
-                if !layer.images.is_empty() {
-                    let render_span = debug::render(debug::Primitive::Image);
-
-                    for image in &layer.images {
-                        self.engine.draw_image(
-                            image,
-                            Transformation::scale(scale_factor),
-                            pixels,
-                            clip,
-                            layer_bounds,
-                        );
-                    }
-
-                    render_span.finish();
-                }
-
-                if !layer.text.is_empty() {
-                    let render_span = debug::render(debug::Primitive::Image);
-
-                    for group in &layer.text {
-                        for text in group.as_slice() {
-                            self.engine.draw_text(
-                                text,
-                                Transformation::scale(scale_factor)
-                                    * group.transformation(),
-                                pixels,
-                                layer_bounds,
-                            );
-                        }
-                    }
-
-                    render_span.finish();
+                for primitive in group.as_slice() {
+                    engine.draw_primitive(
+                        primitive,
+                        Transformation::scale(scale_factor)
+                            * group.transformation(),
+                        pixels,
+                        clip,
+                        group_bounds,
+                    );
                 }
             }
+
+            render_span.finish();
         }
 
-        self.engine.trim();
+        if !layer.images.is_empty() {
+            let render_span = debug::render(debug::Primitive::Image);
+
+            for image in &layer.images {
+                engine.draw_image(
+                    image,
+                    Transformation::scale(scale_factor),
+                    pixels,
+                    clip,
+                    layer_bounds,
+                );
+            }
+
+            render_span.finish();
+        }
+
+        if !layer.text.is_empty() {
+            let render_span = debug::render(debug::Primitive::Image);
+
+            for group in &layer.text {
+                for text in group.as_slice() {
+                    engine.draw_text(
+                        text,
+                        Transformation::scale(scale_factor)
+                            * group.transformation(),
+                        pixels,
+                        layer_bounds,
+                    );
+                }
+            }
+
+            render_span.finish();
+        }
     }
 }
 

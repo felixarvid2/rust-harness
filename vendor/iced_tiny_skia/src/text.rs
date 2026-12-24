@@ -7,7 +7,7 @@ use crate::graphics::text::editor;
 use crate::graphics::text::font_system;
 use crate::graphics::text::paragraph;
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::hash_map;
@@ -318,15 +318,24 @@ fn from_color(color: cosmic_text::Color) -> Color {
 }
 
 #[derive(Debug)]
+struct Glyph {
+    pixels: Vec<u32>,
+    placement: cosmic_text::Placement,
+    /// When it was drawn last.
+    used: u32,
+}
+
+#[derive(Debug)]
 struct GlyphCache {
     /// Kept, since it remembers what it has worked out about each font.
     swash: cosmic_text::SwashCache,
     entries: FxHashMap<
         (cosmic_text::CacheKey, [u8; 3]),
-        (Vec<u32>, cosmic_text::Placement),
+        Glyph,
     >,
-    recently_used: FxHashSet<(cosmic_text::CacheKey, [u8; 3])>,
     trim_count: usize,
+    /// Goes up with every trim.
+    now: u32,
 }
 
 impl GlyphCache {
@@ -337,8 +346,8 @@ impl GlyphCache {
         GlyphCache {
             swash: cosmic_text::SwashCache::new(),
             entries: FxHashMap::default(),
-            recently_used: FxHashSet::default(),
             trim_count: 0,
+            now: 0,
         }
     }
 
@@ -351,7 +360,17 @@ impl GlyphCache {
         let [r, g, b, _a] = color.into_rgba8();
         let key = (cache_key, [r, g, b]);
 
-        if let hash_map::Entry::Vacant(entry) = self.entries.entry(key) {
+        let entry = match self.entries.entry(key) {
+            hash_map::Entry::Occupied(entry) => {
+                let glyph = entry.into_mut();
+                glyph.used = self.now;
+
+                return Some((&glyph.pixels, glyph.placement));
+            }
+            hash_map::Entry::Vacant(entry) => entry,
+        };
+
+        {
             // TODO: Outline support
             let image = self
                 .swash
@@ -409,28 +428,25 @@ impl GlyphCache {
                 }
             }
 
-            let _ = entry.insert((buffer, image.placement));
+            let glyph = entry.insert(Glyph {
+                pixels: buffer,
+                placement: image.placement,
+                used: self.now,
+            });
+
+            Some((&glyph.pixels, glyph.placement))
         }
-
-        let _ = self.recently_used.insert(key);
-
-        self.entries.get(&key).map(|(buffer, placement)| {
-            (buffer.as_slice(), *placement)
-        })
     }
 
     pub fn trim(&mut self) {
         if self.trim_count > Self::TRIM_INTERVAL
-            || self.recently_used.len() >= Self::CAPACITY_LIMIT
+            || self.entries.len() >= Self::CAPACITY_LIMIT
         {
-            self.entries
-                .retain(|key, _| self.recently_used.contains(key));
-
-            self.recently_used.clear();
-
+            let now = self.now;
+            self.entries.retain(|_, glyph| glyph.used == now);
             self.entries.shrink_to(Self::CAPACITY_LIMIT);
-            self.recently_used.shrink_to(Self::CAPACITY_LIMIT);
 
+            self.now = now.wrapping_add(1);
             self.trim_count = 0;
         } else {
             self.trim_count += 1;

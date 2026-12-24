@@ -1,5 +1,7 @@
 //! The conversation as it is drawn.
 
+use std::rc::Rc;
+
 use cosmic::{
     iced::{
         Alignment, Background, Border, Length,
@@ -19,6 +21,7 @@ use loriner_core::{
 use crate::{
     app::{self, App, Message},
     icons::{Icon, colored, icon, mark},
+    kept::{keeping, kept, looks},
     live::Shown,
     settings::Tab,
     style::*,
@@ -71,20 +74,25 @@ pub fn view(a: &App) -> El<'_> {
     let entries = &l.session.transcript.entries;
     // Tools that were used one after the other lie closer together.
     let mut tools: Vec<El> = Vec::new();
-    for (i, e) in entries.iter().enumerate().skip(l.from) {
+    let look = looks();
+    let to = l.to.unwrap_or(entries.len());
+    for (i, e) in entries.iter().enumerate().take(to).skip(l.from) {
         if matches!(e, Entry::Tool { .. } | Entry::Thinking { .. }) {
-            tools.push(entry(a, i, e));
+            tools.push(same(a, i, e, look));
             continue;
         }
         if !tools.is_empty() {
             all = all.push(widget::column::with_children(std::mem::take(&mut tools)).spacing(2));
         }
-        all = all.push(entry(a, i, e));
+        all = all.push(same(a, i, e, look));
     }
     if !tools.is_empty() {
         all = all.push(widget::column::with_children(tools).spacing(2));
     }
-    if l.busy() {
+    if to < entries.len() {
+        let label = format!("{} ({})", tr("Visa senare", "Show later"), entries.len() - to);
+        all = all.push(container(word(None, label, CHIP, Message::Later)).center_x(Length::Fill));
+    } else if l.busy() {
         all = all.push(working(a));
     }
     let inside = container(all).max_width(COLUMN).padding([20, 24, 12, 24]);
@@ -130,30 +138,61 @@ fn working(a: &App) -> El<'_> {
     .into()
 }
 
-fn entry<'a>(a: &'a App, i: usize, e: &'a Entry) -> El<'a> {
+/// An entry, which is made again only when it has changed. What is never
+/// longer or shorter without being another is known by its length.
+fn same<'a>(a: &'a App, i: usize, e: &'a Entry, look: u64) -> El<'a> {
+    let l = &a.now;
+    let last = i + 2 >= l.session.transcript.entries.len();
+    let (size, state, more) = match e {
+        // Its parts are kept one by one, since the last is being written.
+        Entry::Text(t) => match l.shown.get(i) {
+            Some(Shown::Text(c, _)) => {
+                // A link's address can come at the very end.
+                let done = i + 1 < l.session.transcript.entries.len() || !l.busy();
+                return container(in_parts(c, (l.era, i, done), t.len())).padding([0, 8]).into();
+            }
+            _ => (t.len(), 0, false),
+        },
+        Entry::User { text, .. } => (text.len(), 0, l.busy()),
+        Entry::Thinking { text, took } => (text.len(), *took, false),
+        Entry::Tool { tool, output, diff, state, took } => {
+            (output.len() + tool.title.len(), *took * 8 + *state as u64 * 2 + u64::from(diff.is_some()), matches!(l.shown.get(i), Some(Shown::Lines(..))))
+        }
+        Entry::Notice(t) => (t.len(), 0, false),
+        Entry::Error(t) => (t.len(), 0, !l.busy() && last),
+        Entry::End { took, .. } => (0, *took, false),
+    };
+    let key = (l.era, i, look, l.flipped.contains(&i), size, state, more);
+    kept(key, move || entry(a, i, e))
+}
+
+fn entry(a: &App, i: usize, e: &Entry) -> El<'static> {
     let l = &a.now;
     let flipped = l.flipped.contains(&i);
     match e {
         Entry::User { text: t, images } => {
-            let said = widget::selectable_text::SelectableText::new(t.as_str()).size(14).wrapping(Wrapping::WordOrGlyph);
+            let said = widget::selectable_text::SelectableText::new(t.clone()).size(14).wrapping(Wrapping::WordOrGlyph);
             let mut inside = column![said].spacing(6);
             if *images > 0 {
                 let n = if *images == 1 { tr("1 bild", "1 picture").into() } else { format!("{images} {}", tr("bilder", "pictures")) };
                 inside = inside.push(row![colored(Icon::Picture, 14, soft_ink), soft(n)].spacing(6).align_y(Alignment::Center));
             }
+            let back: El = if l.busy() || l.session.meta.run.is_some() {
+                space::horizontal().width(0).into()
+            } else {
+                small_sign(Icon::Undo, tr("Gå tillbaka hit och skriv om", "Go back here and write it anew"), Message::Back(Some(i)))
+            };
+            let bubble = container(inside).padding([10, 15]).class(filled(|t| shade(t, 0.09), 16.0));
             row![
                 space::horizontal().width(Length::FillPortion(1)),
-                container(container(inside).padding([10, 15]).class(filled(|t| shade(t, 0.09), 16.0)))
+                container(row![back, bubble].spacing(6).align_y(Alignment::Center))
                     .width(Length::FillPortion(5))
                     .align_x(cosmic::iced::alignment::Horizontal::Right),
             ]
             .padding([8, 0, 4, 0])
             .into()
         }
-        Entry::Text(t) => match l.shown.get(i) {
-            Some(Shown::Text(c, _)) => container(written(c)).padding([0, 8]).into(),
-            _ => container(text::body(t.as_str())).padding([0, 8]).into(),
-        },
+        Entry::Text(t) => container(text::body(t.clone())).padding([0, 8]).into(),
         Entry::Thinking { text: t, took } => {
             let label = if *took == 0 {
                 tr("Tänker…", "Thinking…").to_string()
@@ -165,13 +204,13 @@ fn entry<'a>(a: &'a App, i: usize, e: &'a Entry) -> El<'a> {
             let last = t.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
             let about = if *took == 0 && !flipped { last } else { "" };
             let line = fold(i, Icon::Bulb, soft_ink, &label, about, flipped, Vec::new());
-            if flipped { folded(line, soft(t.trim()).wrapping(Wrapping::WordOrGlyph).into()) } else { line }
+            if flipped { folded(line, soft(t.trim().to_string()).wrapping(Wrapping::WordOrGlyph).into()) } else { line }
         }
         Entry::Tool { tool, output, diff, state, took } => {
             let lines = if let Some(Shown::Lines(p, m)) = l.shown.get(i) { Some((*p, *m)) } else { None };
             used(i, tool, output, diff.as_deref().zip(lines), *state, *took, flipped)
         }
-        Entry::Notice(n) => row![colored(Icon::Spark, 14, soft_ink), soft(n.as_str()).wrapping(Wrapping::WordOrGlyph)]
+        Entry::Notice(n) => row![colored(Icon::Spark, 14, soft_ink), soft(n.clone()).wrapping(Wrapping::WordOrGlyph)]
             .spacing(8)
             .padding([2, 8])
             .into(),
@@ -181,7 +220,7 @@ fn entry<'a>(a: &'a App, i: usize, e: &'a Entry) -> El<'a> {
                 buttons = buttons.push(word(Some(Icon::Again), tr("Försök igen", "Try again"), NORMAL, Message::Again));
                 buttons = buttons.push(word(None, tr("Byt modell", "Change the model"), NORMAL, Message::Picker(true)));
             }
-            let why = widget::selectable_text::SelectableText::new(e.as_str()).size(14).wrapping(Wrapping::WordOrGlyph).width(Length::Fill);
+            let why = widget::selectable_text::SelectableText::new(e.clone()).size(14).wrapping(Wrapping::WordOrGlyph).width(Length::Fill);
             container(column![row![colored(Icon::Alert, 18, bad), why].spacing(10), buttons].spacing(10))
                 .padding([12, 14])
                 .width(Length::Fill)
@@ -206,12 +245,18 @@ fn entry<'a>(a: &'a App, i: usize, e: &'a Entry) -> El<'a> {
             let mut line = row![soft(parts.join("  ·  "))].spacing(8).padding([0, 8]).align_y(Alignment::Center);
             let entries = &l.session.transcript.entries;
             if let Some(Entry::Text(t)) = entries[..i].iter().rev().take_while(|e| !matches!(e, Entry::User { .. })).find(|e| matches!(e, Entry::Text(_))) {
-                let copy = press(container(icon(Icon::Copy, 14)).center(Length::Fill), Look { ink: soft_ink, ..QUIET }, Message::Copy(t.clone()));
-                line = line.push(tip(copy.padding(0).width(26).height(26), tr("Kopiera svaret", "Copy the answer")));
+                line = line.push(small_sign(Icon::Copy, tr("Kopiera svaret", "Copy the answer"), Message::Copy(t.clone())));
+            }
+            if l.session.meta.agent.is_none() {
+                line = line.push(small_sign(Icon::Branch, tr("Ett nytt samtal härifrån", "A new conversation from here"), Message::Branch(i + 1)));
             }
             line.into()
         }
     }
+}
+
+fn small_sign<'a>(i: Icon, about: &'static str, m: Message) -> El<'a> {
+    tip(press(container(icon(i, 14)).center(Length::Fill), Look { ink: soft_ink, ..QUIET }, m).padding(0).width(26).height(26), about)
 }
 
 // --- text with marks --------------------------------------------------------------
@@ -246,6 +291,27 @@ impl<'a> markdown::Viewer<'a, Message, cosmic::Theme, cosmic::Renderer> for Page
 }
 
 pub fn written(c: &markdown::Content) -> El<'_> {
+    markdown::view_with(c.items(), sizes(), &Page)
+}
+
+/// The same, but only what is new is made: the last part, while it grows.
+fn in_parts(c: &markdown::Content, key: (u64, usize, bool), length: usize) -> El<'_> {
+    let (look, sizes) = (looks(), sizes());
+    let n = c.items().len();
+    let parts = c.items().iter().enumerate().map(|(i, item)| {
+        let grows = if i + 1 < n { 0 } else { length };
+        keeping((key, look, i, grows), move || {
+            let item = Rc::new(item.clone());
+            // SAFETY: the item is on the heap, is never changed, and goes with
+            // what is made of it, which is dropped before it.
+            let lent: &'static markdown::Item = unsafe { &*Rc::as_ptr(&item) };
+            (markdown::item(&Page, sizes, lent, i), Some(item))
+        })
+    });
+    widget::column::with_children(parts.collect::<Vec<_>>()).spacing(sizes.spacing.0).into()
+}
+
+fn sizes() -> markdown::Settings {
     let t = cosmic::theme::active();
     let look = markdown::Style {
         font: cosmic::font::default(),
@@ -259,7 +325,7 @@ pub fn written(c: &markdown::Content) -> El<'_> {
         code_block_font: cosmic::font::mono(),
         link_color: accent(&t),
     };
-    let sizes = markdown::Settings {
+    markdown::Settings {
         h1_size: 23.into(),
         h2_size: 20.into(),
         h3_size: 17.into(),
@@ -269,8 +335,7 @@ pub fn written(c: &markdown::Content) -> El<'_> {
         code_size: 13.into(),
         spacing: 11.into(),
         ..markdown::Settings::with_text_size(14.5, look)
-    };
-    markdown::view_with(c.items(), sizes, &Page)
+    }
 }
 
 // --- tools ------------------------------------------------------------------------
@@ -289,9 +354,9 @@ pub fn picture(k: Kind) -> Icon {
 }
 
 /// A line that can be folded out.
-fn fold<'a>(i: usize, picture: Icon, color: Paint, label: &str, about: &'a str, open: bool, end: Vec<El<'a>>) -> El<'a> {
+fn fold(i: usize, picture: Icon, color: Paint, label: &str, about: &str, open: bool, end: Vec<El<'static>>) -> El<'static> {
     let mut line = row![colored(picture, 15, color), text::body(label.to_string()).wrapping(Wrapping::None)].spacing(9).align_y(Alignment::Center);
-    line = line.push(one(soft(about).font(cosmic::font::mono())).width(Length::Fill));
+    line = line.push(one(soft(about.to_string()).font(cosmic::font::mono())).width(Length::Fill));
     for e in end {
         line = line.push(e);
     }
@@ -300,12 +365,12 @@ fn fold<'a>(i: usize, picture: Icon, color: Paint, label: &str, about: &'a str, 
 }
 
 /// What a line has folded out, with a line along its side.
-fn folded<'a>(line: El<'a>, inside: El<'a>) -> El<'a> {
+fn folded(line: El<'static>, inside: El<'static>) -> El<'static> {
     let inside = container(inside).padding([4, 0, 10, 32]).width(Length::Fill);
     column![line, inside].into()
 }
 
-fn used<'a>(i: usize, tool: &'a Tool, output: &'a str, diff: Option<(&'a str, (usize, usize))>, state: State, took: u64, flipped: bool) -> El<'a> {
+fn used(i: usize, tool: &Tool, output: &str, diff: Option<(&str, (usize, usize))>, state: State, took: u64, flipped: bool) -> El<'static> {
     let lines = diff.map(|d| d.1);
     // A small change is shown at once, everything else when asked for.
     let small = lines.is_some_and(|(p, m)| p + m > 0 && p + m <= SMALL);
@@ -334,7 +399,7 @@ fn used<'a>(i: usize, tool: &'a Tool, output: &'a str, diff: Option<(&'a str, (u
     let mut inside = column![].spacing(8).width(Length::Fill);
     // The line above has room for its beginning only.
     if tool.kind == Kind::Run || tool.title.len() > 90 {
-        inside = inside.push(mono(tool.title.as_str()));
+        inside = inside.push(mono(tool.title.clone()));
     }
     match diff {
         Some((d, _)) => inside = inside.push(changes(d, None)),
@@ -348,10 +413,10 @@ fn used<'a>(i: usize, tool: &'a Tool, output: &'a str, diff: Option<(&'a str, (u
 }
 
 /// The end of a tool's output.
-fn printed(output: &str) -> El<'_> {
+fn printed(output: &str) -> El<'static> {
     let output = output.trim_end();
     let from = output.rmatch_indices('\n').nth(LINES).map_or(0, |(i, _)| i + 1);
-    container(scrollable(container(mono(&output[from..])).padding([10, 14]).width(Length::Fill)))
+    container(scrollable(container(mono(output[from..].to_string())).padding([10, 14]).width(Length::Fill)))
         .max_height(320)
         .width(Length::Fill)
         .class(lined(|t| shade(t, 0.045), hair, 10.0))
@@ -365,7 +430,7 @@ pub fn count_lines(diff: &str) -> (usize, usize) {
 }
 
 /// A diff with its colours.
-pub fn changes<'a>(diff: &'a str, height: Option<f32>) -> El<'a> {
+pub fn changes(diff: &str, height: Option<f32>) -> El<'static> {
     let mut lines = column![].width(Length::Fill);
     let shown = diff.lines().filter(|l| !l.starts_with("---") && !l.starts_with("+++") && !l.starts_with('\\'));
     let mut left = 0;
@@ -381,7 +446,7 @@ pub fn changes<'a>(diff: &'a str, height: Option<f32>) -> El<'a> {
             _ => (ink, |_| cosmic::iced::Color::TRANSPARENT),
         };
         let active = cosmic::theme::active();
-        let line = mono(if l.is_empty() { " " } else { l }).class(cosmic::theme::Text::Color(color(&active)));
+        let line = mono(if l.is_empty() { " ".to_string() } else { l.to_string() }).class(cosmic::theme::Text::Color(color(&active)));
         lines = lines.push(container(line).padding([0, 12]).width(Length::Fill).class(filled(back, 0.0)));
     }
     if left > 0 {

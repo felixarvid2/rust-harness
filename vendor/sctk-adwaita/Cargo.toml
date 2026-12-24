@@ -1,0 +1,16 @@
+# Stands in for sctk-adwaita, which draws a title bar around windows that ask
+# for one. Loriner's window has its own. README.md says why.
+[package]
+name = "sctk-adwaita"
+description = "What winit asks of sctk-adwaita, without what it costs"
+version = "0.11.1"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[features]
+ab_glyph = []
+crossfont = []
+
+[dependencies]
+smithay-client-toolkit = { version = "0.20", default-features = false }

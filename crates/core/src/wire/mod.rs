@@ -232,7 +232,7 @@ pub fn explain(e: &reqwest::Error) -> String {
 pub fn refusal(status: u16, body: &[u8]) -> String {
     let said = serde_json::from_slice::<Value>(body).ok().and_then(|v| {
         let v = v.get(0).cloned().unwrap_or(v);
-        ["/error/message", "/message", "/detail", "/error", "/error_msg"]
+        ["/error/message", "/message", "/detail", "/error", "/error_msg", "/error/detail", "/detail/error"]
             .iter()
             .find_map(|p| v.pointer(p)?.as_str().map(str::to_string))
     });

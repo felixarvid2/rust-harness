@@ -72,6 +72,10 @@ icons! {
     Clock r#"<circle cx="12" cy="12" r="8.500"/><path d="M12 7v5l3.500 2"/>"#
     Pause r#"<path d="M9 6v12M15 6v12"/>"#
     Play r#"<path d="M8 5.500v13l10.500-6.500z"/>"#
+    Branch r#"<circle cx="7" cy="5.500" r="2.300"/><circle cx="7" cy="18.500" r="2.300"/><circle cx="17" cy="8.500" r="2.300"/><path d="M7 7.800v8.400M17 10.800c0 3.500-4 3-7.500 5.500"/>"#
+    Dots r##"<circle cx="5.500" cy="12" r="1" fill="#000"/><circle cx="12" cy="12" r="1" fill="#000"/><circle cx="18.500" cy="12" r="1" fill="#000"/>"##
+    Pin r#"<path d="M9 3.500h6M10 3.500v6l-3 4h10l-3-4v-6M12 13.500V21"/>"#
+    Chart r#"<path d="M5 20V11M12 20V4M19 20v-6"/>"#
     Squeeze r#"<path d="M4 12h16M12 3v5.500M9 6l3 3 3-3M12 21v-5.500M9 18l3-3 3 3"/>"#
 }
 

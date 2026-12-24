@@ -13,7 +13,7 @@ use loriner_core::{
     event::{self, Command, Event, StepStatus},
     mail,
     permission::Mode,
-    session::Session,
+    session::{self, Session},
     words::{swedish, tr},
 };
 use tokio::sync::mpsc;
@@ -27,9 +27,11 @@ loriner – AI-agent för Linux
   loriner run [VAL] \"fråga\"          svara i terminalen (läser också från en pipe)
       -m, --model LEVERANTÖR/MODELL   t.ex. deepseek/deepseek-v4-pro, claude, claude/opus, codex, system
       -C, --cd MAPP                   mappen att arbeta i
+      -c, --continue                  fortsätt mappens senaste samtal
           --mode ask|edits|auto|plan  vad som får göras utan att fråga (ask)
           --effort low|medium|high|max
       -q, --quiet                     bara svaret, inget om verktygen
+  loriner find ORD …                 sök i alla samtal
   loriner agents …                   självständiga agenter: se `loriner agents help`
   loriner groups …                   agenter som arbetar tillsammans: se `loriner groups help`
   loriner models [LEVERANTÖR]        leverantörer, eller en leverantörs modeller
@@ -47,9 +49,11 @@ loriner – an AI agent for Linux
   loriner run [OPTIONS] \"question\"   answer in the terminal (reads from a pipe too)
       -m, --model PROVIDER/MODEL      e.g. deepseek/deepseek-v4-pro, claude, claude/opus, codex, system
       -C, --cd FOLDER                 the folder to work in
+      -c, --continue                  go on with the folder's latest conversation
           --mode ask|edits|auto|plan  what may be done without asking (ask)
           --effort low|medium|high|max
       -q, --quiet                     only the answer, nothing of the tools
+  loriner find WORDS …               search all conversations
   loriner agents …                   agents with a life of their own: see `loriner agents help`
   loriner groups …                   agents that work together: see `loriner groups help`
   loriner models [PROVIDER]          providers, or the models of one
@@ -66,6 +70,7 @@ pub fn run(args: &[String]) -> Option<i32> {
     let rest = &args[1..];
     let work: std::pin::Pin<Box<dyn Future<Output = Result<(), String>>>> = match command {
         "run" => Box::pin(ask(rest.to_vec())),
+        "find" if !rest.is_empty() => Box::pin(std::future::ready(find(&rest.join(" ")))),
         "models" => Box::pin(models(rest.first().cloned())),
         "key" => Box::pin(key(rest.first().cloned())),
         "login" => Box::pin(login(rest.first().cloned())),
@@ -132,6 +137,23 @@ async fn status() -> Result<(), String> {
     Ok(())
 }
 
+fn find(words: &str) -> Result<(), String> {
+    let metas = session::list();
+    let color = std::io::stdout().is_terminal();
+    let mut out = std::io::stdout().lock();
+    let hits = loriner_core::find::find(&metas, words);
+    for h in &hits {
+        let Some(m) = metas.iter().find(|m| m.id == h.id) else { continue };
+        let (a, b) = h.at;
+        let line = if color { format!("{}\x1b[1m{}\x1b[0m{}", &h.line[..a], &h.line[a..b], &h.line[b..]) } else { h.line.clone() };
+        // Whoever reads this may have had enough.
+        if writeln!(out, "{}  ({}, {})\n  {line}", m.title, m.cwd.display(), session::ago(m.updated)).is_err() {
+            break;
+        }
+    }
+    if hits.is_empty() { Err(tr("det har ingen sagt", "nobody has said that").into()) } else { Ok(()) }
+}
+
 async fn models(provider: Option<String>) -> Result<(), String> {
     let (config, keys) = (Config::load()?, Keys::load()?);
     let mut out = std::io::stdout().lock();
@@ -163,12 +185,15 @@ async fn models(provider: Option<String>) -> Result<(), String> {
 async fn key(provider: Option<String>) -> Result<(), String> {
     let (config, mut keys) = (Config::load()?, Keys::load()?);
     let id = provider.ok_or(tr("vilken leverantör? se `loriner models`", "which provider? see `loriner models`"))?;
-    let p = config.provider(&id).ok_or_else(|| format!("{id}: {}", tr("okänd leverantör", "unknown provider")))?;
+    let service = loriner_core::search::service(&id);
+    let p = config.provider(&id).or(service.cloned()).ok_or_else(|| format!("{id}: {}", tr("okänd leverantör", "unknown provider")))?;
     if let Some(page) = &p.key_page {
         eprintln!("{} {page}", tr("Nyckeln skapas på", "Keys are made at"));
     }
     let text = typed_secret(&format!("{} {}", tr("API-nyckel för", "API key for"), p.name))?;
-    if let Err(e) = choose::models_of(&p, &config, Some(text.trim().into()), true).await {
+    if service.is_none()
+        && let Err(e) = choose::models_of(&p, &config, Some(text.trim().into()), true).await
+    {
         eprintln!("{}: {e}", tr("varning, nyckeln gick inte att prova", "warning, the key could not be tried"));
     }
     keys.set(&p.id, &text)
@@ -300,7 +325,7 @@ async fn ask(args: Vec<String>) -> Result<(), String> {
     let keys = Keys::load()?;
     let (mut choice, mut mode, mut quiet) = (None, Mode::Ask, false);
     let mut cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-    let mut effort = None;
+    let (mut effort, mut on) = (None, false);
     let mut words: Vec<String> = Vec::new();
     let mut args = args.into_iter();
     while let Some(a) = args.next() {
@@ -314,6 +339,7 @@ async fn ask(args: Vec<String>) -> Result<(), String> {
                 effort = Some(loriner_core::wire::Effort::ALL.into_iter().find(|e| e.word() == Some(&v)).ok_or("--effort low|medium|high|max")?);
             }
             "-q" | "--quiet" => quiet = true,
+            "-c" | "--continue" => on = true,
             "--" => words.extend(args.by_ref()),
             o if o.starts_with('-') && o.len() > 1 => return Err(format!("{o}: {}", tr("okänt val", "unknown option"))),
             _ => words.push(a),
@@ -329,9 +355,18 @@ async fn ask(args: Vec<String>) -> Result<(), String> {
         return Err(tr("ingen fråga", "no question").into());
     }
     let cwd: PathBuf = cwd.canonicalize().map_err(|e| format!("{}: {e}", cwd.display()))?;
-    let mut choice: Choice = match choice {
-        Some(c) => c,
-        None => choose::first(&config, &keys)
+    let text = loriner_core::kit::whole(&cwd, &text).unwrap_or(text);
+    let old = if on {
+        let latest = session::list().into_iter().find(|m| m.cwd == cwd && m.agent.is_none());
+        let latest = latest.ok_or(tr("det finns inget samtal i den här mappen", "there is no conversation in this folder"))?;
+        Some(Session::load(&latest.id)?)
+    } else {
+        None
+    };
+    let mut choice: Choice = match (choice, &old) {
+        (Some(c), _) => c,
+        (None, Some(s)) => s.meta.choice.clone(),
+        (None, None) => choose::first(&config, &keys)
             .await
             .ok_or(tr("ingen modell: logga in med `loriner login` eller lägg till en nyckel med `loriner key`", "no model: sign in with `loriner login` or add a key with `loriner key`"))?,
     };
@@ -349,7 +384,13 @@ async fn ask(args: Vec<String>) -> Result<(), String> {
         }
     }
     let source = choose::source(&choice, &config, &keys)?;
-    let mut session = Session::new(cwd, choice.clone(), mode);
+    let mut session = match old {
+        Some(mut s) => {
+            (s.meta.choice, s.meta.mode) = (choice.clone(), mode);
+            s
+        }
+        None => Session::new(cwd, choice.clone(), mode),
+    };
     let prompt = session.ask(text, Vec::new(), source, &config)?;
     let (handle, mut events) = engine::spawn(choice.line());
     handle.send(Command::Prompt(Box::new(prompt)));

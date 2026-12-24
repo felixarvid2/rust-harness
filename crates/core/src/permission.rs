@@ -170,6 +170,7 @@ impl Rules {
             Access::None => None,
             Access::Read(p) if secret(p) => None,
             Access::Read(p) if within(p, cwd) || within(p, &crate::browser::all_downloads()) => return Verdict::Allow,
+            Access::Read(p) if crate::kit::is_skill(cwd, p) => return Verdict::Allow,
             Access::Read(p) if self.0.contains(&Rule::Mail) && within(p, &crate::mail::files()) => return Verdict::Allow,
             Access::Read(p) => {
                 if self.0.iter().any(|r| matches!(r, Rule::Folder(f) if within(p, f))) {

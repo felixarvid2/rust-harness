@@ -23,7 +23,12 @@ En AI-agent för Linux, skriven i Rust, med en egen app. Du väljer en mapp och 
 - **Självständiga agenter** med namn, instruktioner, minne, färdigheter och rutiner.
 - **Grupper av agenter** som delar tavla och chatt och arbetar samtidigt. De kan också nås från Linear.
 - **En webbläsare** åt agenterna, som du kan se och ta över.
+- **Webbsökning** åt agenterna, med en nyckel till Brave, Tavily eller Exa, eller en egen SearXNG.
 - **Gmail** åt agenterna: söka, läsa, sortera, skriva utkast och skicka.
+- **Gå tillbaka** till en tidigare fråga, med filerna eller utan, eller grena av från vilket svar som helst.
+- **Säg något medan den arbetar**, så får den veta det vid nästa steg.
+- **Git i fönstret**: se vad som är ändrat, gör en commit, och låt ett samtal få en egen arbetskopia.
+- **Sök** i alla samtal, **`@fil`** och **`/promptar`** när du skriver, och färdigheter (skills).
 - Plan, ändrade filer med ångra, MCP-servrar, bilder, tankenivå och flera samtal samtidigt.
 - Samma motor i terminalen: `loriner run "…"`.
 - På svenska och engelska. Språket följer datorn och kan ändras under *Inställningar → Allmänt*.
@@ -79,6 +84,24 @@ Med en API-nyckel behövs inget av programmen; då sköter Loriner allt själv.
 | Planera | läser och planerar, ändrar inget |
 
 Kommandon körs som du, utan sandlåda. Läs vad som står i frågan innan du svarar, och använd *Helt själv* bara där det inte gör något om det blir fel.
+
+## Samtalet
+
+**Medan den arbetar** kan du skriva vidare. En agent med API-nyckel, och Codex, får det vid nästa steg; de andra när de är klara.
+
+**Gå tillbaka** med pilen bredvid en fråga. Den läggs där du skriver, så att du kan fråga på ett annat sätt. Filerna som har ändrats sedan dess kan också gå tillbaka, vem som än ändrade dem: det som agentens verktyg har skrivit alltid, och i ett git-projekt även det som dess kommandon har gjort. Filer som git ignorerar, eller som är över 1 MB, är bara kända om agentens verktyg har skrivit dem. Inget går förlorat förrän du skickar något nytt. Grentecknet under ett svar gör ett nytt samtal därifrån.
+
+**`@`** hittar en fil i mappen. **`/`** hittar en sparad prompt: `/review`, `/init` eller dina egna, som `NAMN.md` i `.loriner/prompts` i projektet eller i `~/.config/loriner/prompts`. De i `.claude/commands` hittas också. `$ARGUMENTS` är det du skriver efter namnet.
+
+**Färdigheter** (skills) är instruktioner för vissa uppgifter, som `NAMN/SKILL.md` i `.agents/skills` eller `.claude/skills` i projektet, eller i `~/.config/loriner/skills`. Agenten ser en rad om var och en, och läser hela när den har nytta av den.
+
+**Ändringar** (grentecknet högst upp, i ett git-projekt) visar det som inte är sparat i en commit. Välj filerna, skriv vad de gör och spara.
+
+**En egen arbetskopia**, i mappmenyn för ett nytt samtal, låter det arbeta på en gren i en mapp bredvid din, så att flera kan ändra samma projekt samtidigt. *Ta hem och avsluta* slår ihop den med grenen du var på. Går de två inte ihop slås inget ihop, och du får veta det. Samtalet fortsätter i din mapp. Det som git ignorerar i kopian försvinner med den, och räknas upp först.
+
+Ett projekt som har egna program i sina git-inställningar, andra än git-lfs, läses inte igenom: git skulle köra dem.
+
+Under prickarna bredvid ett samtal kan du byta namn på det, fästa det överst, kopiera det eller spara det som Markdown. Vad modellerna har läst, skrivit och kostat står under *Inställningar → Förbrukning*.
 
 ## Självständiga agenter
 
@@ -145,6 +168,10 @@ En agent har en egen webbläsare för sidor som kräver JavaScript, inloggning e
 
 `browser` i `config.toml` väljer program, eller `"off"`. En del sajter släpper inte in webbläsare utan fönster.
 
+## Webbsökning
+
+Claude, Codex och Googles program söker med sitt eget. För modeller med API-nyckel väljer du en tjänst under *Inställningar → Verktyg*: Brave Search, Tavily eller Exa med en nyckel, eller adressen till en [SearXNG](https://docs.searxng.org) som har `json` bland `search.formats`. Utan någon av dem saknar agenterna verktyget, men kan ändå hämta sidor. De frågar inte innan de söker, och det de söker efter skickas till tjänsten. `search` i `config.toml` väljer mellan flera, eller `"off"`.
+
 ## Gmail
 
 Med [Himalaya](https://github.com/pimalaya/himalaya) kan agenterna söka, läsa och sortera din e-post, spara bilagor, skriva utkast och skicka. Så här ansluter du:
@@ -187,7 +214,11 @@ loriner key deepseek
 loriner run -m deepseek/deepseek-v4-pro "Vad gör projektet?"
 ```
 
-`loriner --help` visar resten. Svar på frågor om lov ges i terminalen; utan terminal nekas de, om inte `--mode` säger annat.
+```bash
+loriner run -c "Och hur testas det?"
+```
+
+`-c` fortsätter mappens senaste samtal, och `loriner find ORD` söker i alla. `loriner --help` visar resten. Svar på frågor om lov ges i terminalen; utan terminal nekas de, om inte `--mode` säger annat.
 
 ## Kortkommandon
 
@@ -195,6 +226,8 @@ loriner run -m deepseek/deepseek-v4-pro "Vad gör projektet?"
 |---|---|
 | Enter / Skift+Enter | skicka / ny rad |
 | Ctrl N | nytt samtal |
+| Ctrl F | sök i alla samtal |
+| `@` / `/` | en fil / en sparad prompt |
 | Ctrl K | byt modell |
 | Ctrl B | samtalslistan |
 | Ctrl , | inställningar |
@@ -208,7 +241,9 @@ loriner run -m deepseek/deepseek-v4-pro "Vad gör projektet?"
 |---|---|
 | `~/.config/loriner/config.toml` | inställningar, egna leverantörer, MCP-servrar |
 | `~/.local/share/loriner/keys.json` | API-nycklarna, Linears hemligheter och applösenorden, i klartext men läsbara bara för dig |
+| `~/.config/loriner/prompts/`, `skills/` | dina egna promptar och färdigheter |
 | `~/.local/share/loriner/sessions/` | samtalen |
+| `~/.local/share/loriner/copies/` | samtalens egna arbetskopior |
 | `~/.local/share/loriner/agents/` | agenterna: `agent.toml`, `memory.md`, `skills/`, `files/` och `browser/` för var och en |
 | `~/.local/share/loriner/groups/` | grupperna med sina tavlor |
 | `~/.local/share/loriner/browser/` | samtalens webbläsare |
@@ -227,7 +262,7 @@ cargo test --workspace
 
 Provet av webbläsaren behöver en Chromium, och gör inget utan en.
 
-`vendor/iced_tiny_skia` är den del av COSMIC:s verktygslåda som ritar fönstret, gjord snabbare; vad som är ändrat står i dess README.
+`vendor/iced_tiny_skia` är den del av COSMIC:s verktygslåda som ritar fönstret, gjord snabbare, och `vendor/sctk-adwaita` står i stället för en namnlist som aldrig visas. Vad som är ändrat står i deras README.
 
 ### Är den bra?
 
@@ -241,7 +276,7 @@ python3 tools/eval/run.py -m deepseek/deepseek-v4.1-flash -o ny.jsonl
 python3 tools/eval/run.py --show gammal.jsonl ny.jsonl
 ```
 
-Motorn är gjord för starka modeller och överlåter arbetet åt dem. Den har en kort instruktion och nio verktyg, och ett till vardera för webbläsaren och e-posten, den rättar, kommenterar och påminner inte om något, och modellen har sista ordet. Det den ser till är:
+Motorn är gjord för starka modeller och överlåter arbetet åt dem. Den har en kort instruktion och nio verktyg, och ett till vardera för webbsökning, webbläsaren och e-posten, den rättar, kommenterar och påminner inte om något, och modellen har sista ordet. Det den ser till är:
 
 - Dina filer och din dator: vad som kräver ditt ja, och att en fil inte skrivs över oläst.
 - Att varje leverantör får samtalet på det sätt den vill ha det.

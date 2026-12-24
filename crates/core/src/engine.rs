@@ -4,12 +4,12 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, OnceCell, mpsc, oneshot};
 
 use crate::{
     acp, agent,
@@ -17,6 +17,7 @@ use crate::{
     claude, codex,
     config::McpServer,
     event::{self, Ask, Command, Event, Image},
+    git::Before,
     models::Model,
     permission::Mode,
     providers::Provider,
@@ -118,14 +119,77 @@ impl Prompt {
 pub struct Out {
     tx: mpsc::UnboundedSender<Event>,
     asks: Arc<Mutex<HashMap<String, oneshot::Sender<event::Choice>>>>,
+    turn: Arc<Turn>,
+}
+
+/// What belongs to one answer.
+#[derive(Default)]
+struct Turn {
+    /// The folder as it was when the answer began.
+    before: OnceCell<Option<Before>>,
+    /// The files that have been told of, and what was in them then.
+    changed: Mutex<HashMap<String, Option<String>>>,
+    /// Written by the user meanwhile, for the agent to hear as soon as it can.
+    said: Mutex<Option<String>>,
+    speaks: Notify,
 }
 
 impl Out {
     pub fn new(tx: mpsc::UnboundedSender<Event>) -> Self {
-        Self { tx, asks: Arc::default() }
+        Self { tx, asks: Arc::default(), turn: Arc::default() }
+    }
+
+    fn next_turn(&mut self) {
+        self.turn = Arc::default();
+    }
+
+    /// The folder is remembered as it is now. Later calls only wait for that.
+    pub async fn remember(&self, cwd: &Path) {
+        self.turn.before.get_or_init(|| Before::look(cwd)).await;
+    }
+
+    /// Tell of the files that were changed without our seeing it: by a command,
+    /// or by an agent that is not ours.
+    /// Before the user is heard too, since one can go back to there.
+    pub async fn changed(&self) {
+        let Some(Some(b)) = self.turn.before.get() else { return };
+        let known = self.turn.changed.lock().unwrap().clone();
+        for c in b.changes(&known).await {
+            self.send(Event::Changed(c));
+        }
+    }
+
+    fn hear(&self, text: Option<String>) {
+        *self.turn.said.lock().unwrap() = text;
+        self.turn.speaks.notify_one();
+    }
+
+    /// What the user has written meanwhile. The agent has it from here on.
+    pub async fn heard(&self) -> Option<String> {
+        self.turn.said.lock().unwrap().as_ref()?;
+        // More may be said, or taken back, while this is looked at.
+        self.changed().await;
+        let text = self.said()?;
+        self.send(Event::Heard(text.clone()));
+        Some(text)
+    }
+
+    /// Wait for the user to write something meanwhile. What it is has `said`, and
+    /// it is for the caller to tell that it was heard.
+    pub async fn spoken(&self) {
+        while self.turn.said.lock().unwrap().is_none() {
+            self.turn.speaks.notified().await;
+        }
+    }
+
+    pub fn said(&self) -> Option<String> {
+        self.turn.said.lock().unwrap().take()
     }
 
     pub fn send(&self, e: Event) {
+        if let Event::Changed(c) = &e {
+            self.turn.changed.lock().unwrap().insert(c.path.clone(), (!c.gone).then(|| c.after.clone()));
+        }
         let _ = self.tx.send(e);
     }
 
@@ -222,15 +286,27 @@ pub fn spawn(line: &str) -> (Handle, mpsc::UnboundedReceiver<Event>) {
     (Handle(tx), heard)
 }
 
-async fn work(mut worker: Worker, mut rx: mpsc::UnboundedReceiver<Command>, out: Out) {
+async fn work(mut worker: Worker, mut rx: mpsc::UnboundedReceiver<Command>, mut out: Out) {
     while let Some(command) = rx.recv().await {
         let (prompt, compact) = match command {
             Command::Prompt(p) => (p, false),
             Command::Compact(p) => (p, true),
             _ => continue,
         };
+        out.next_turn();
+        // Standing agents work unseen, and nobody goes back in what they did.
+        let looks = !compact && prompt.mode != Mode::Plan && prompt.work.is_none();
+        let own = matches!(worker, Worker::Own(_));
+        if looks && own {
+            // Ours waits for it before it changes anything, and can think meanwhile.
+            let (out, cwd) = (out.clone(), prompt.cwd.clone());
+            tokio::spawn(async move { out.remember(&cwd).await });
+        }
         let ended = {
             let doing = async {
+                if looks && !own {
+                    out.remember(&prompt.cwd).await;
+                }
                 if compact { worker.compact(&prompt, &out).await } else { worker.prompt(&prompt, &out).await }
             };
             tokio::pin!(doing);
@@ -239,6 +315,7 @@ async fn work(mut worker: Worker, mut rx: mpsc::UnboundedReceiver<Command>, out:
                     r = &mut doing => break Some(r),
                     c = rx.recv() => match c {
                         Some(Command::Answer { id, choice }) => out.answer(&id, choice),
+                        Some(Command::Steer(text)) => out.hear(text),
                         Some(Command::Cancel) | None => break None,
                         Some(_) => {}
                     },
@@ -246,16 +323,14 @@ async fn work(mut worker: Worker, mut rx: mpsc::UnboundedReceiver<Command>, out:
             }
         };
         out.forget_all();
-        match ended {
-            Some(Ok(())) => out.send(Event::Done),
-            Some(Err(e)) => {
-                worker.stopped(&out).await;
-                out.send(Event::Failed(e));
-            }
-            None => {
-                worker.stopped(&out).await;
-                out.send(Event::Stopped);
-            }
+        if !matches!(ended, Some(Ok(()))) {
+            worker.stopped(&out).await;
         }
+        out.changed().await;
+        out.send(match ended {
+            Some(Ok(())) => Event::Done,
+            Some(Err(e)) => Event::Failed(e),
+            None => Event::Stopped,
+        });
     }
 }

@@ -39,6 +39,13 @@ pub fn system(cwd: &Path, instructions: &str) -> String {
             recipes in /usr/src/ai-native-lfs/recipes: there is no apt, dnf or pacman.",
         );
     }
+    let skills = crate::kit::skills(cwd);
+    if !skills.is_empty() {
+        out.push_str("\n\n# Skills\n\nInstructions for certain tasks. Read the file when one fits.\n");
+        for s in skills {
+            out.push_str(&format!("\n- {}: {} ({})", s.name, s.about, crate::paths::short(&s.path)));
+        }
+    }
     for (path, text) in project_files(cwd) {
         out.push_str(&format!("\n\n# Instructions from {path}\n\n{text}"));
     }
