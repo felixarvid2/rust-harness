@@ -13,6 +13,7 @@ pub mod codex;
 pub mod config;
 pub mod engine;
 pub mod event;
+pub mod mail;
 pub mod mcp;
 pub mod models;
 pub mod paths;

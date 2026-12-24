@@ -22,6 +22,7 @@ use loriner_core::{
     bots::{self, Bot, Home, MEMORY, Routine, Skill, State, Waiting, When, ideas, work},
     engine::Choice as Model,
     event::{self, Kind},
+    mail,
     paths,
     permission::{Mode, Rule},
     session::{self, How, Meta, Session},
@@ -117,6 +118,9 @@ pub enum Message {
     Mode(Mode),
     Web(bool),
     Browser(bool),
+    Mail(bool),
+    SendTo(String),
+    AddSendTo,
     Forget(Rule),
     Talks(bool),
     DeleteSkill(String),
@@ -268,6 +272,8 @@ pub struct Agents {
     pub browsing: Vec<String>,
     /// There is a browser to use.
     pub can_browse: bool,
+    /// Someone that the agent on the screen may write to, until it is added.
+    send_to: String,
     /// Those whose files cannot be read, and why.
     broken: Vec<String>,
     pub page: Option<Page>,
@@ -293,6 +299,7 @@ impl Agents {
             watched: Watched::default(),
             browsing: Vec::new(),
             can_browse: browser::program().is_some(),
+            send_to: String::new(),
             broken: Vec::new(),
             page: None,
             paused: false,
@@ -618,6 +625,28 @@ impl App {
                     b.allow.push(Rule::Browser);
                 }
             }),
+            Message::Mail(on) => self.of_page(page, |b| {
+                b.allow.retain(|r| *r != Rule::Mail);
+                if on {
+                    b.allow.push(Rule::Mail);
+                }
+            }),
+            Message::SendTo(t) => {
+                self.agents.send_to = t;
+                Ok(())
+            }
+            Message::AddSendTo => match mail::address(&self.agents.send_to) {
+                Ok(to) => {
+                    self.agents.send_to.clear();
+                    let rule = Rule::Send(to);
+                    self.of_page(page, |b| {
+                        if !b.allow.contains(&rule) {
+                            b.allow.push(rule);
+                        }
+                    })
+                }
+                Err(e) => return self.toast(e),
+            },
             Message::Forget(rule) => self.of_page(page, |b| b.allow.retain(|r| *r != rule)),
             Message::Talks(on) => self.of_page(page, |b| b.talks = on),
             Message::DeleteSkill(name) => page.map_or(Ok(()), |id| self.agents.home.delete_skill(&id, &name)),
@@ -928,6 +957,8 @@ pub fn waiting<'a>(s: &'a Seen, w: &'a Waiting) -> El<'a> {
         Kind::Run => tr("vill köra ett kommando", "wants to run a command"),
         Kind::Web if w.tool.name == STEPS => tr("vill använda webbläsaren", "wants to use the browser"),
         Kind::Web => tr("vill hämta en sida", "wants to fetch a page"),
+        Kind::Mail => tr("vill använda e-posten", "wants to use the mail"),
+        Kind::Send => tr("vill skicka ett brev", "wants to send a letter"),
         Kind::Read | Kind::Search => tr("vill läsa det här", "wants to read this"),
         _ => tr("vill göra det här", "wants to do this"),
     };
@@ -1294,13 +1325,38 @@ fn settings<'a>(a: &'a App, s: &'a Seen, d: &'a Draft, mut all: Lines<'a>) -> Li
         b.allow.contains(&Rule::Browser),
         Message::Browser,
     ));
+    let connected = !a.config.mail.is_empty();
+    may = may.push(switch(
+        tr("Läsa och sortera e-posten utan att fråga", "Read and sort the mail without asking"),
+        if connected {
+            tr(
+                "Den kan söka, läsa, flytta, slänga i papperskorgen och skriva utkast. Innan ett brev skickas frågar den ändå, utom i läget Helt själv.",
+                "It can search, read, move, put in the trash and write drafts. It still asks before a letter is sent, except in the mode On its own.",
+            )
+        } else {
+            tr("Anslut Gmail under Inställningar → E-post först.", "Connect Gmail in Settings → Mail first.")
+        },
+        b.allow.contains(&Rule::Mail),
+        Message::Mail,
+    ));
+    if connected && b.allow.contains(&Rule::Mail) {
+        let to = text_input::text_input(tr("adress", "address"), a.agents.send_to.as_str())
+            .on_input(|t| say(Message::SendTo(t)))
+            .on_submit(|_| say(Message::AddSendTo))
+            .width(Length::Fill);
+        let add = word(None, tr("Lägg till", "Add"), NORMAL, say(Message::AddSendTo));
+        may = may.push(named(
+            tr("Får skicka brev utan att fråga till", "May send letters without asking to"),
+            row![to, add].spacing(8).align_y(Alignment::Center),
+        ));
+    }
     may = may.push(switch(
         tr("Skriva till de andra agenterna", "Write to the other agents"),
         tr("Den kan be dem om hjälp. De andra gör bara det som de själva får.", "It can ask them for help. The others do only what they may themselves."),
         b.talks,
         Message::Talks,
     ));
-    let rules: Vec<&Rule> = b.allow.iter().filter(|r| ![Rule::Web, Rule::Browser].contains(r)).collect();
+    let rules: Vec<&Rule> = b.allow.iter().filter(|r| ![Rule::Web, Rule::Browser, Rule::Mail].contains(r)).collect();
     if !rules.is_empty() {
         may = may.push(soft(tr("Tillåts alltid", "Always allowed")));
         let mut line = row![].spacing(6);

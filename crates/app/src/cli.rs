@@ -11,6 +11,7 @@ use loriner_core::{
     config::{Config, KeyFrom, Keys},
     engine::{self, Choice},
     event::{self, Command, Event, StepStatus},
+    mail,
     permission::Mode,
     session::Session,
     words::{swedish, tr},
@@ -35,6 +36,7 @@ loriner – AI-agent för Linux
   loriner key LEVERANTÖR             spara en API-nyckel (läses från terminalen eller en pipe)
   loriner login claude|codex|google  logga in i webbläsaren
   loriner logout claude|codex|google
+  loriner mail [add|remove ADRESS]   Gmail åt agenterna: visa, anslut (läser ett applösenord), koppla från
   loriner status                     konton och nycklar
 ";
 
@@ -54,6 +56,7 @@ loriner – an AI agent for Linux
   loriner key PROVIDER               save an API key (read from the terminal or a pipe)
   loriner login claude|codex|google  sign in in the browser
   loriner logout claude|codex|google
+  loriner mail [add|remove ADDRESS]  Gmail for the agents: list, connect (reads an app password), disconnect
   loriner status                     accounts and keys
 ";
 
@@ -67,6 +70,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         "key" => Box::pin(key(rest.first().cloned())),
         "login" => Box::pin(login(rest.first().cloned())),
         "logout" => Box::pin(async move { accounts::sign_out(account(args.get(1))?).await }),
+        "mail" => Box::pin(post(rest.to_vec())),
         "status" => Box::pin(status()),
         "agents" => Box::pin(cli_agents::run(rest.to_vec())),
         "groups" => Box::pin(cli_groups::run(rest.to_vec())),
@@ -163,19 +167,62 @@ async fn key(provider: Option<String>) -> Result<(), String> {
     if let Some(page) = &p.key_page {
         eprintln!("{} {page}", tr("Nyckeln skapas på", "Keys are made at"));
     }
+    let text = typed_secret(&format!("{} {}", tr("API-nyckel för", "API key for"), p.name))?;
+    if let Err(e) = choose::models_of(&p, &config, Some(text.trim().into()), true).await {
+        eprintln!("{}: {e}", tr("varning, nyckeln gick inte att prova", "warning, the key could not be tried"));
+    }
+    keys.set(&p.id, &text)
+}
+
+fn typed_secret(what: &str) -> Result<String, String> {
     let mut text = String::new();
     if std::io::stdin().is_terminal() {
-        eprint!("{} {}: ", tr("API-nyckel för", "API key for"), p.name);
+        eprint!("{what}: ");
         let _hidden = Hidden::new();
         std::io::stdin().read_line(&mut text).map_err(|e| e.to_string())?;
         eprintln!();
     } else {
         std::io::stdin().read_to_string(&mut text).map_err(|e| e.to_string())?;
     }
-    if let Err(e) = choose::models_of(&p, &config, Some(text.trim().into()), true).await {
-        eprintln!("{}: {e}", tr("varning, nyckeln gick inte att prova", "warning, the key could not be tried"));
+    Ok(text)
+}
+
+/// The mailboxes for the agents.
+async fn post(args: Vec<String>) -> Result<(), String> {
+    let (mut config, mut keys) = (Config::load()?, Keys::load()?);
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] => {
+            let usable = mail::usable();
+            for a in config.mail.keys() {
+                let how = if usable.contains(a) { tr("ansluten", "connected") } else { tr("Himalaya eller applösenordet saknas", "Himalaya or the app password is missing") };
+                println!("{a:<34} {how}");
+            }
+            Ok(())
+        }
+        ["add", a] => {
+            let a = mail::address(a)?;
+            if mail::program().is_none() {
+                return Err(format!("{}\n\n  {}\n", tr("Himalaya är inte installerat. Så här görs det:", "Himalaya is not installed. This does it:"), mail::install_command()));
+            }
+            eprintln!("{} {}", tr("Applösenord skapas på", "App passwords are made at"), mail::PASSWORD_PAGE);
+            let password = mail::password(&typed_secret(&format!("{} {a}", tr("Applösenord för", "App password for")))?);
+            let m = config.mail.get(&a).cloned().unwrap_or_default();
+            mail::check(&a, &m, &password).await?;
+            keys.set(&mail::key_name(&a), &password)?;
+            config.mail.insert(a, m);
+            config.save()?;
+            println!("{}", tr("Ansluten.", "Connected."));
+            Ok(())
+        }
+        ["remove", a] => {
+            let a = mail::address(a)?;
+            config.mail.remove(&a).ok_or_else(|| format!("{a}: {}", tr("inte ansluten", "not connected")))?;
+            config.save()?;
+            mail::forget(&a);
+            keys.remove(&mail::key_name(&a))
+        }
+        _ => Err("loriner mail [add|remove ADDRESS]".into()),
     }
-    keys.set(&p.id, &text)
 }
 
 /// What is typed is not shown.

@@ -68,6 +68,9 @@ pub struct Config {
     #[serde(rename = "provider")]
     pub providers: BTreeMap<String, Custom>,
     pub mcp: BTreeMap<String, McpServer>,
+    /// Mailboxes that the agents may be let in to, by address.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub mail: BTreeMap<String, crate::mail::Mailbox>,
 }
 
 impl Config {

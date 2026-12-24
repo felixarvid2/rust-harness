@@ -23,6 +23,7 @@ En AI-agent för Linux, skriven i Rust, med en egen app. Du väljer en mapp och 
 - **Självständiga agenter** med namn, instruktioner, minne, färdigheter och rutiner.
 - **Grupper av agenter** som delar tavla och chatt och arbetar samtidigt. De kan också nås från Linear.
 - **En webbläsare** åt agenterna, som du kan se och ta över.
+- **Gmail** åt agenterna: söka, läsa, sortera, skriva utkast och skicka.
 - Plan, ändrade filer med ångra, MCP-servrar, bilder, tankenivå och flera samtal samtidigt.
 - Samma motor i terminalen: `loriner run "…"`.
 - På svenska och engelska. Språket följer datorn och kan ändras under *Inställningar → Allmänt*.
@@ -144,6 +145,30 @@ En agent har en egen webbläsare för sidor som kräver JavaScript, inloggning e
 
 `browser` i `config.toml` väljer program, eller `"off"`. En del sajter släpper inte in webbläsare utan fönster.
 
+## Gmail
+
+Med [Himalaya](https://github.com/pimalaya/himalaya) kan agenterna söka, läsa och sortera din e-post, spara bilagor, skriva utkast och skicka. Så här ansluter du:
+
+1. Öppna *Inställningar → E-post*. Saknas Himalaya 3 finns en knapp som visar och kör installationen.
+2. Skapa ett [applösenord](https://myaccount.google.com/apppasswords) hos Google. Tvåstegsverifiering måste vara på, och en del konton från jobb och skola får inte skapa några.
+3. Skriv adressen och applösenordet. Loriner loggar in innan något sparas.
+
+Be sedan om det du vill, eller ge en agent en rutin, som ”var 30:e minut: gå igenom det olästa, skriv utkast till svar och berätta bara om det som är bråttom”.
+
+- Agenten frågar innan den använder e-posten. *Tillåt alltid*, eller växeln i agentens inställningar, gäller att läsa, sortera och skriva utkast. Slänga är att flytta till papperskorgen.
+- Innan ett brev skickas ser du hela, med de verkliga mottagarna. *Tillåt alltid* gäller en mottagare i taget och aldrig brev med bilagor. Läget *Helt själv* skickar utan att fråga.
+- Det agenten läser skickas till den modell du har valt, och det som står i ett brev kan försöka lura den. Tänk efter innan samma agent får både läsa e-posten och vara på nätet utan att fråga.
+- En agent som svarar genom Claudes, Codex eller Googles program får e-posten när växeln är på. Den kan inte vänta på ett svar, så brev till andra än dem du har lagt till blir utkast.
+
+I terminalen: `loriner mail add ADRESS`. En annan server än Gmails, som tar emot ett lösenord, anges i `config.toml`:
+
+```toml
+[mail."jag@example.org"]
+name = "Mitt Namn"
+imap = "imaps://imap.example.org:993"
+smtp = "smtps://smtp.example.org:465"
+```
+
 ## I LFS-bygget
 
 Finns `/etc/ai/agent.toml` visas *Datorns egen AI* i inställningarna:
@@ -182,18 +207,19 @@ loriner run -m deepseek/deepseek-v4-pro "Vad gör projektet?"
 | | |
 |---|---|
 | `~/.config/loriner/config.toml` | inställningar, egna leverantörer, MCP-servrar |
-| `~/.local/share/loriner/keys.json` | API-nycklarna och Linears hemligheter, i klartext men läsbara bara för dig |
+| `~/.local/share/loriner/keys.json` | API-nycklarna, Linears hemligheter och applösenorden, i klartext men läsbara bara för dig |
 | `~/.local/share/loriner/sessions/` | samtalen |
 | `~/.local/share/loriner/agents/` | agenterna: `agent.toml`, `memory.md`, `skills/`, `files/` och `browser/` för var och en |
 | `~/.local/share/loriner/groups/` | grupperna med sina tavlor |
 | `~/.local/share/loriner/browser/` | samtalens webbläsare |
-| `~/.cache/loriner/downloads/` | det som webbläsarna har laddat ner |
+| `~/.local/share/loriner/mail/` | Himalayas inställningar, utan lösenord |
+| `~/.cache/loriner/downloads/`, `mail/` | det som webbläsarna har laddat ner, och sparade bilagor |
 
 Nycklar läses också ur miljön (`DEEPSEEK_API_KEY` och så vidare). `AGENTS.md` eller `CLAUDE.md` i mappen följer med som instruktioner.
 
 ## Koden
 
-`crates/core` är motorn utan fönster: leverantörer, protokoll, agentloop, verktyg, de andra programmens protokoll de självständiga agenterna med grupper och Linear (`bots`) och webbläsaren (`browser`). `crates/app` är fönstret och kommandoraden. `tools/fake_llm.py` är en låtsasmodell att prova mot, utan nät och utan kostnad.
+`crates/core` är motorn utan fönster: leverantörer, protokoll, agentloop, verktyg, de andra programmens protokoll, de självständiga agenterna med grupper och Linear (`bots`), webbläsaren (`browser`) och e-posten (`mail`). `crates/app` är fönstret och kommandoraden. `tools/fake_llm.py` är en låtsasmodell att prova mot, utan nät och utan kostnad.
 
 ```bash
 cargo test --workspace
@@ -215,7 +241,7 @@ python3 tools/eval/run.py -m deepseek/deepseek-v4.1-flash -o ny.jsonl
 python3 tools/eval/run.py --show gammal.jsonl ny.jsonl
 ```
 
-Motorn är gjord för starka modeller och överlåter arbetet åt dem. Den har en kort instruktion och nio verktyg, tio med webbläsare, den rättar, kommenterar och påminner inte om något, och modellen har sista ordet. Det den ser till är:
+Motorn är gjord för starka modeller och överlåter arbetet åt dem. Den har en kort instruktion och nio verktyg, och ett till vardera för webbläsaren och e-posten, den rättar, kommenterar och påminner inte om något, och modellen har sista ordet. Det den ser till är:
 
 - Dina filer och din dator: vad som kräver ditt ja, och att en fil inte skrivs över oläst.
 - Att varje leverantör får samtalet på det sätt den vill ha det.

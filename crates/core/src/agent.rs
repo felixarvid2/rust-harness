@@ -368,6 +368,17 @@ impl Run<'_> {
     }
 
     async fn act(&self, tool: Tool, action: Action) -> Outcome {
+        if let Action::Mail(call) = action {
+            // Who a letter goes to is not known until it is written.
+            let ready = match call.ready().await {
+                Ok(r) => r,
+                Err(e) => return Outcome::failed(e),
+            };
+            return match self.may(&tool, &ready.access(), || ready.shown(), None).await {
+                Ok(()) => ready.go().await,
+                Err(why) => Outcome::failed(why),
+            };
+        }
         let cwd: &Path = &self.p.cwd;
         // What cannot be done is not asked about.
         let preview = match action.preview(&self.own.seen) {

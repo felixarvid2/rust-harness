@@ -124,6 +124,7 @@ pub enum Message {
     Agents(agents::Message),
     Groups(groups::Message),
     Browser(browser::Message),
+    Mail(crate::mail::Message),
     None,
 }
 
@@ -759,6 +760,7 @@ impl App {
             Message::Agents(m) => return self.update_agents(m),
             Message::Groups(m) => return self.update_groups(m),
             Message::Browser(m) => return self.update_browser(m),
+            Message::Mail(m) => return self.update_mail(m),
         }
         Task::none()
     }

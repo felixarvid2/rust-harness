@@ -80,11 +80,15 @@ impl Account {
 
 /// Where the program is, if it is installed.
 pub fn find(a: Account) -> Option<PathBuf> {
+    find_program(a.binary())
+}
+
+pub fn find_program(name: &str) -> Option<PathBuf> {
     let mut folders: Vec<PathBuf> = env::var_os("PATH").map(|p| env::split_paths(&p).collect()).unwrap_or_default();
     // An app started from the panel may not have the shell's PATH.
     folders.extend([".local/bin", ".codex/bin", ".npm-global/bin", ".bun/bin", ".cargo/bin"].map(|f| home().join(f)));
     folders.push("/usr/local/bin".into());
-    folders.into_iter().filter(|f| f.is_absolute()).map(|f| f.join(a.binary())).find(|p| p.is_file())
+    folders.into_iter().filter(|f| f.is_absolute()).map(|f| f.join(name)).find(|p| p.is_file())
 }
 
 pub fn program(a: Account) -> Result<PathBuf, String> {
@@ -214,11 +218,16 @@ pub async fn sign_out(a: Account) -> Result<(), String> {
 
 /// Run the maker's own installer, as shown to the user before.
 pub async fn install(a: Account, steps: Steps) -> Result<(), String> {
-    let mut c = Command::new("bash");
-    c.args(["-c", &format!("set -o pipefail; {}", a.install_command())]);
-    let (_tx, code) = mpsc::unbounded_channel();
-    follow(c, steps, code).await?;
+    run_shown(a.install_command(), steps).await?;
     program(a).map(|_| ())
+}
+
+/// A command that the user has seen and said yes to.
+pub async fn run_shown(command: &str, steps: Steps) -> Result<(), String> {
+    let mut c = Command::new("bash");
+    c.args(["-c", &format!("set -o pipefail; {command}")]);
+    let (_tx, code) = mpsc::unbounded_channel();
+    follow(c, steps, code).await
 }
 
 /// Run a program, tell what it says and give it what is typed.

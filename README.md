@@ -22,6 +22,7 @@ An AI agent for Linux, written in Rust, with an app of its own. You choose a fol
 - **Standing agents** with a name, instructions, a memory, skills and routines.
 - **Groups of agents** that share a board and a chat, and work at the same time. They can also be reached from Linear.
 - **A browser** for the agents, which you can watch and take over.
+- **Gmail** for the agents: search, read, sort, write drafts and send.
 - **The system agent and the local model** of the [LFS build](https://github.com/felixarvid2/LFS), when the app runs there.
 - A plan, changed files with undo, MCP servers, pictures, effort, and several conversations at a time.
 - The same engine in the terminal: `loriner run "…"`.
@@ -144,6 +145,30 @@ An agent has a browser of its own for pages that need JavaScript, a login or a c
 
 `browser` in `config.toml` chooses the program, or `"off"`. Some sites turn away browsers without a window.
 
+## Gmail
+
+With [Himalaya](https://github.com/pimalaya/himalaya) the agents can search, read and sort your mail, save attachments, write drafts and send. To connect:
+
+1. Open *Settings → Mail*. If Himalaya 3 is missing, a button shows and runs the installation.
+2. Make an [app password](https://myaccount.google.com/apppasswords) at Google. 2-Step Verification has to be on, and some accounts from work or school may not make any.
+3. Type the address and the app password. Loriner signs in before anything is saved.
+
+Then ask for what you want, or give an agent a routine, such as “every 30 minutes: go through the unread, draft replies, and tell me only about what is urgent”.
+
+- The agent asks before it uses the mail. *Always allow*, or the switch in the agent's settings, is for reading, sorting and writing drafts. To throw away is to move to the trash.
+- Before a letter is sent you see all of it, with those who really get it. *Always allow* is for one recipient at a time and never for letters with attachments. The mode *On its own* sends without asking.
+- What the agent reads is sent to the model you have chosen, and what a letter says may try to fool it. Think twice before the same agent may both read the mail and use the internet without asking.
+- An agent that answers through Claude's, Codex's or Google's program gets the mail when the switch is on. It cannot wait for an answer, so letters to others than those you have added become drafts.
+
+In the terminal: `loriner mail add ADDRESS`. Another server than Gmail's, if it takes a password, is set in `config.toml`:
+
+```toml
+[mail."me@example.org"]
+name = "My Name"
+imap = "imaps://imap.example.org:993"
+smtp = "smtps://smtp.example.org:465"
+```
+
 ## In the LFS build
 
 Where `/etc/ai/agent.toml` exists, *The computer's own AI* is in the settings:
@@ -182,18 +207,19 @@ loriner run -m deepseek/deepseek-v4-pro "What does the project do?"
 | | |
 |---|---|
 | `~/.config/loriner/config.toml` | settings, providers of your own, MCP servers |
-| `~/.local/share/loriner/keys.json` | the API keys and Linear's secrets, in plain text but readable only by you |
+| `~/.local/share/loriner/keys.json` | the API keys, Linear's secrets and the app passwords, in plain text but readable only by you |
 | `~/.local/share/loriner/sessions/` | the conversations |
 | `~/.local/share/loriner/agents/` | the agents: `agent.toml`, `memory.md`, `skills/`, `files/` and `browser/` for each |
 | `~/.local/share/loriner/groups/` | the groups, with their boards |
 | `~/.local/share/loriner/browser/` | the conversations' browser |
-| `~/.cache/loriner/downloads/` | what the browsers have downloaded |
+| `~/.local/share/loriner/mail/` | Himalaya's settings, without passwords |
+| `~/.cache/loriner/downloads/`, `mail/` | what the browsers have downloaded, and saved attachments |
 
 Keys are also read from the environment (`DEEPSEEK_API_KEY` and so on). An `AGENTS.md` or `CLAUDE.md` in the folder goes along as instructions.
 
 ## The code
 
-`crates/core` is the engine without a window: providers, protocols, the agent loop, tools, the other programs' protocols the standing agents with their groups and Linear (`bots`) and the browser (`browser`). `crates/app` is the window and the command line. `tools/fake_llm.py` is a pretend model to try things with, without a network and without cost.
+`crates/core` is the engine without a window: providers, protocols, the agent loop, tools, the other programs' protocols, the standing agents with their groups and Linear (`bots`), the browser (`browser`) and the mail (`mail`). `crates/app` is the window and the command line. `tools/fake_llm.py` is a pretend model to try things with, without a network and without cost.
 
 ```bash
 cargo test --workspace
@@ -215,7 +241,7 @@ python3 tools/eval/run.py -m deepseek/deepseek-v4.1-flash -o new.jsonl
 python3 tools/eval/run.py --show old.jsonl new.jsonl
 ```
 
-The engine is made for strong models, and leaves the work to them. It has a short instruction and nine tools, ten with a browser, does not correct, comment on or remind of anything, and the model has the last word. What it does see to:
+The engine is made for strong models, and leaves the work to them. It has a short instruction and nine tools, and one more each for the browser and the mail, does not correct, comment on or remind of anything, and the model has the last word. What it does see to:
 
 - Your files and your computer: what needs your yes, and that a file is not written over unread.
 - That each provider gets the conversation the way it wants it.
