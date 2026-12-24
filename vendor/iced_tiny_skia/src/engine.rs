@@ -1,5 +1,6 @@
 use crate::Primitive;
 use crate::clip::{Clip, Pixels};
+use crate::shape::{self, Shape};
 #[cfg(feature = "image")]
 use tiny_skia::Transform;
 
@@ -46,16 +47,8 @@ impl Engine {
             return;
         }
 
-        if let Background::Color(color) = background
-            && draw_plain_quad(
-                quad,
-                *color,
-                transformation,
-                pixels,
-                clip,
-                clip_bounds,
-            )
-        {
+        if let Background::Color(color) = background {
+            draw_plain_quad(quad, *color, transformation, pixels, clip_bounds);
             return;
         }
 
@@ -668,249 +661,38 @@ fn into_transform(transformation: Transformation) -> tiny_skia::Transform {
     }
 }
 
-/// Draw a quad with one colour, cut to what is seen of it. False: it is of a
-/// kind that has to be drawn the long way. (Not in iced: see README.md.)
+/// Draw a quad with one colour and what there may be of a border around it.
+/// (Not in iced: see README.md.)
 fn draw_plain_quad(
     quad: &Quad,
     color: Color,
     transformation: Transformation,
     pixels: &mut tiny_skia::PixmapMut<'_>,
-    clip: &mut Clip,
     clip_bounds: Rectangle,
-) -> bool {
+) {
     let scale = transformation.scale_factor();
     let bounds = quad.bounds * transformation;
-    let border = quad.border.width.min(quad.bounds.width / 2.0).min(quad.bounds.height / 2.0) * scale;
-    let rounded = <[f32; 4]>::from(quad.border.radius).map(|r| r * scale);
-
-    // A corner that is less round than its border is thick.
-    if border > 0.0 && rounded.iter().any(|r| *r > 0.0 && *r <= border / 2.0) {
-        return false;
-    }
-
+    let least = bounds.width.min(bounds.height) / 2.0;
+    let border = (quad.border.width * scale).min(least);
+    let radius = <[f32; 4]>::from(quad.border.radius)
+        .map(|r| (r * scale).min(least).max(0.0));
     let seen = Pixels::of(clip_bounds).within(pixels.width(), pixels.height());
 
     if seen.is_empty() {
-        return true;
-    }
-
-    let seen = seen.rectangle();
-
-    let inside = Rectangle {
-        x: bounds.x + border,
-        y: bounds.y + border,
-        width: bounds.width - 2.0 * border,
-        height: bounds.height - 2.0 * border,
-    };
-
-    if color.a > 0.0 && inside.width > 0.0 && inside.height > 0.0 {
-        let radius = rounded.map(|r| {
-            (r - border / 2.0)
-                .min(inside.width / 2.0)
-                .min(inside.height / 2.0)
-                .max(0.0)
-        });
-
-        fill_rounded(inside, radius, color, pixels, clip, seen);
-    }
-
-    if border <= 0.0 || quad.border.color.a <= 0.0 {
-        return true;
-    }
-
-    // Nothing of the border is seen by one who only looks at the middle.
-    let most = rounded.iter().copied().fold(border, f32::max) + 1.0;
-    let middle = Rectangle {
-        x: bounds.x + most,
-        y: bounds.y + most,
-        width: bounds.width - 2.0 * most,
-        height: bounds.height - 2.0 * most,
-    };
-
-    if middle.width > 0.0 && middle.height > 0.0 && seen.is_within(&middle) {
-        return true;
-    }
-
-    let line = Rectangle {
-        x: bounds.x + border / 2.0,
-        y: bounds.y + border / 2.0,
-        width: bounds.width - border,
-        height: bounds.height - border,
-    };
-    let radius = rounded.map(|r| {
-        (r - border / 2.0)
-            .min(line.width / 2.0)
-            .min(line.height / 2.0)
-            .max(0.0)
-    });
-
-    if line.width <= 0.0 || line.height <= 0.0 {
-        return false;
-    }
-
-    let mask = (!bounds.is_within_strict(&seen)).then(|| clip.mask(seen));
-
-    pixels.stroke_path(
-        &rounded_rectangle(line, radius),
-        &plain(quad.border.color),
-        &tiny_skia::Stroke {
-            width: border,
-            ..tiny_skia::Stroke::default()
-        },
-        tiny_skia::Transform::identity(),
-        mask,
-    );
-
-    true
-}
-
-fn plain(color: Color) -> tiny_skia::Paint<'static> {
-    tiny_skia::Paint {
-        shader: tiny_skia::Shader::SolidColor(into_color(color)),
-        anti_alias: true,
-        ..tiny_skia::Paint::default()
-    }
-}
-
-/// Fill what is seen of a rectangle with round corners.
-fn fill_rounded(
-    bounds: Rectangle,
-    radius: [f32; 4],
-    color: Color,
-    pixels: &mut tiny_skia::PixmapMut<'_>,
-    clip: &mut Clip,
-    seen: Rectangle,
-) {
-    let Some(cut) = bounds.intersection(&seen) else {
-        return;
-    };
-
-    let mut fill = |part: Rectangle| {
-        if let Some(rect) = tiny_skia::Rect::from_xywh(
-            part.x,
-            part.y,
-            part.width,
-            part.height,
-        ) {
-            // One that only touches two columns has nothing between them,
-            // which `fill_rect` does not expect.
-            if part.width < 3.0 {
-                pixels.fill_path(
-                    &tiny_skia::PathBuilder::from_rect(rect),
-                    &plain(color),
-                    tiny_skia::FillRule::Winding,
-                    tiny_skia::Transform::identity(),
-                    None,
-                );
-                return;
-            }
-
-            pixels.fill_rect(
-                rect,
-                &plain(color),
-                tiny_skia::Transform::identity(),
-                None,
-            );
-        }
-    };
-
-    let [top_left, top_right, bottom_right, bottom_left] = radius;
-    let right = bounds.x + bounds.width;
-    let bottom = bounds.y + bounds.height;
-
-    // The whole rows between the round corners are a plain rectangle, which
-    // is much faster to fill than a shape.
-    let first = (bounds.y + top_left.max(top_right)).ceil();
-    let last = (bottom - bottom_left.max(bottom_right)).floor();
-
-    if radius == [0.0; 4] || (cut.y >= first && cut.y + cut.height <= last) {
-        fill(cut);
         return;
     }
 
-    let mut ends = vec![cut];
+    let shape = Shape { bounds, radius };
 
-    if last > first {
-        let row = |from: f32, to: f32| {
-            let (from, to) = (from.max(cut.y), to.min(cut.y + cut.height));
-
-            (to > from).then_some(Rectangle {
-                y: from,
-                height: to - from,
-                ..cut
-            })
-        };
-
-        if let Some(middle) = row(first, last) {
-            fill(middle);
-        }
-
-        ends = [row(bounds.y, first), row(last, bottom)]
-            .into_iter()
-            .flatten()
-            .collect();
+    if border <= 0.0 {
+        shape::fill(&shape, None, color, pixels, seen);
+        return;
     }
 
-    for end in ends {
-        let corners = [
-            (bounds.x, bounds.y, top_left),
-            (right - top_right, bounds.y, top_right),
-            (right - bottom_right, bottom - bottom_right, bottom_right),
-            (bounds.x, bottom - bottom_left, bottom_left),
-        ]
-        .map(|(x, y, r)| Rectangle {
-            x,
-            y,
-            width: r,
-            height: r,
-        });
+    let inside = shape.inside(border);
 
-        // A corner is drawn whole or not at all. Where one is cut through, the
-        // rest of it is hidden by the mask.
-        let mut part = end;
-
-        for _ in 0..4 {
-            for corner in &corners {
-                if corner.width > 0.0 && part.intersects(corner) {
-                    part = part.union(corner);
-                }
-            }
-        }
-
-        let mut kept = [0.0; 4];
-
-        for ((kept, corner), r) in kept.iter_mut().zip(&corners).zip(radius) {
-            if r > 0.0 && part.intersects(corner) {
-                *kept = r;
-            }
-        }
-
-        let mask = (part != end).then(|| clip.mask(end_pixels(end, seen)));
-
-        if part.width > 0.0 && part.height > 0.0 {
-            pixels.fill_path(
-                &rounded_rectangle(part, kept),
-                &plain(color),
-                tiny_skia::FillRule::EvenOdd,
-                tiny_skia::Transform::identity(),
-                mask,
-            );
-        }
-    }
-}
-
-/// The pixels that a part of what is seen touches.
-fn end_pixels(part: Rectangle, seen: Rectangle) -> Rectangle {
-    let (x, y) = (part.x.floor(), part.y.floor());
-
-    Rectangle {
-        x,
-        y,
-        width: (part.x + part.width).ceil() - x,
-        height: (part.y + part.height).ceil() - y,
-    }
-    .intersection(&seen)
-    .unwrap_or(seen)
+    shape::fill(&inside, None, color, pixels, seen);
+    shape::fill(&shape, Some(&inside), quad.border.color, pixels, seen);
 }
 
 fn rounded_rectangle(

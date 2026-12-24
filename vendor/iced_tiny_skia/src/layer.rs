@@ -3,7 +3,7 @@ use crate::core::renderer::Quad;
 use crate::core::{
     self, Background, Color, Point, Rectangle, Svg, Transformation,
 };
-use crate::graphics::damage;
+use crate::damage;
 use crate::graphics::layer;
 use crate::graphics::text::{Editor, Paragraph, Raw, Text};
 use crate::graphics::{self, Image};

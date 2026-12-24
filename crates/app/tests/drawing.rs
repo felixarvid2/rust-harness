@@ -3,8 +3,9 @@
 //! by piece has to be the same as what is drawn at once.
 
 use iced_tiny_skia::{
-    Renderer,
+    Layer, Renderer,
     clip::Clip,
+    damage,
     core::{
         Background, Border, Color, Font, Pixels, Point, Rectangle, Renderer as _, Size, alignment,
         renderer::Quad,
@@ -66,7 +67,18 @@ impl Round for Rectangle {
 }
 
 fn scene(seed: u64) -> Renderer {
+    scene_with(seed, 0)
+}
+
+/// `changes` has a bit for each thing that is to be another colour, and one
+/// for each that is not there.
+fn scene_with(seed: u64, changes: u64) -> Renderer {
     let mut d = Dice(seed * 7919 + 1);
+    let mut thing = 0;
+    let mut change = || {
+        thing += 1;
+        (changes >> (thing % 32) & 1 == 1, changes >> (32 + thing % 32) & 1 == 1)
+    };
     let mut r = Renderer::new(Font::DEFAULT, Pixels(14.0));
     let all = Rectangle::with_size(Size::new(WIDTH as f32, HEIGHT as f32));
     r.reset(all);
@@ -83,7 +95,10 @@ fn scene(seed: u64) -> Renderer {
             let width = if d.coin() { 0.0 } else { d.between(0.5, 3.0) };
             let quad = Quad { bounds: d.rectangle(), border: Border { color: d.color(), width, radius: radius.into() }, ..Quad::default() };
             let color = d.color();
-            r.fill_quad(quad, Background::Color(color));
+            let (other, gone) = change();
+            if !gone {
+                r.fill_quad(quad, Background::Color(if other { Color::from_rgb(0.2, 0.7, 0.3) } else { color }));
+            }
         }
         let text = Text {
             content: "Hej på dig, 0123 fjäll\nrad två är här\nrad tre".into(),
@@ -99,7 +114,10 @@ fn scene(seed: u64) -> Renderer {
         };
         let at = Point::new(d.between(-20.0, 300.0), d.between(-20.0, 250.0));
         let color = d.color();
-        r.fill_text(text, at, color, all);
+        let (other, gone) = change();
+        if !gone {
+            r.fill_text(text, at, if other { Color::WHITE } else { color }, all);
+        }
         r.end_layer();
     }
     r
@@ -136,4 +154,71 @@ fn piece_by_piece_is_the_same_as_at_once() {
     }
     // By chance there may be nothing in one or two of them.
     assert!(drawn > 140, "{drawn}");
+}
+
+/// What is under something large is not drawn at all, but in pieces as small as
+/// these it always is.
+#[test]
+fn what_is_covered_is_not_missed() {
+    let whole = Rectangle::with_size(Size::new(WIDTH as f32, HEIGHT as f32));
+    let bytes = (WIDTH * HEIGHT * 4) as usize;
+    let tiles: Vec<Rectangle> = (0..12).map(|i| Rectangle::new(Point::new((i % 4 * 100) as f32, (i / 4 * 100) as f32), Size::new(100.0, 100.0))).collect();
+    for seed in 1..=150 {
+        let mut d = Dice(seed + 4000);
+        let mut r = scene(seed);
+        // Cards on top of it, with more on them and beside them.
+        for _ in 0..3 {
+            let card = Rectangle { x: d.between(-10.0, 60.0), y: d.between(-10.0, 60.0), width: d.between(250.0, 400.0), height: d.between(180.0, 300.0) };
+            let layer = Rectangle { x: d.between(-10.0, 40.0), y: d.between(-10.0, 40.0), width: 380.0, height: 280.0 };
+            r.start_layer(if d.coin() { whole } else { layer });
+            for bounds in [d.rectangle(), if d.coin() { card } else { card.round() }, d.rectangle()] {
+                let border = Border { color: d.color(), width: d.between(0.0, 3.0), radius: d.between(0.0, 25.0).into() };
+                let color = d.color();
+                r.fill_quad(Quad { bounds, border, ..Quad::default() }, Background::Color(color));
+            }
+            r.end_layer();
+        }
+        let (mut at_once, mut in_tiles) = (vec![0; bytes], vec![0; bytes]);
+        draw(&mut r, &mut at_once, &[whole]);
+        draw(&mut r, &mut in_tiles, &tiles);
+        let far = at_once.iter().zip(&in_tiles).filter(|(a, b)| a.abs_diff(**b) > 3).count();
+        assert!(far < 20, "scene {seed}: {far}");
+    }
+}
+
+#[test]
+fn only_what_has_changed_is_drawn() {
+    let whole = Rectangle::with_size(Size::new(WIDTH as f32, HEIGHT as f32));
+    let bytes = (WIDTH * HEIGHT * 4) as usize;
+    let mut less = 0;
+    for seed in 1..=150 {
+        let mut d = Dice(seed + 77);
+        // A few of them.
+        let changes = d.next() & d.next() & d.next() & d.next();
+        let (mut old, mut new) = (scene(seed), scene_with(seed, changes));
+        let (mut picture, mut wanted) = (vec![0; bytes], vec![0; bytes]);
+        draw(&mut old, &mut picture, &[whole]);
+        draw(&mut new, &mut wanted, &[whole]);
+        let parts = iced_tiny_skia::graphics::damage::diff(old.layers(), new.layers(), |l| vec![l.bounds], Layer::damage);
+        let parts = damage::group(parts, whole);
+        for (i, a) in parts.iter().enumerate() {
+            assert!(parts[i + 1..].iter().all(|b| !a.intersects(b)), "scene {seed}: drawn twice");
+        }
+        less += usize::from(parts.iter().map(Rectangle::area).sum::<f32>() < whole.area() / 2.0);
+        draw(&mut new, &mut picture, &parts);
+        let far = picture.iter().zip(&wanted).filter(|(a, b)| a.abs_diff(**b) > 40).count();
+        assert_eq!(far, 0, "scene {seed}");
+    }
+    assert!(less > 30, "{less}");
+}
+
+#[test]
+fn what_comes_after_something_new_is_the_same() {
+    let at = |x: f32| Rectangle::new(Point::new(x, 0.0), Size::new(10.0, 10.0));
+    let differ = |a: &[f32], b: &[f32]| damage::list(a, b, |x| vec![at(*x)], |a, b| a == b);
+    assert_eq!(differ(&[1.0, 2.0, 3.0], &[1.0, 2.0, 3.0]), []);
+    assert_eq!(differ(&[1.0, 2.0, 3.0], &[1.0, 9.0, 2.0, 3.0]), [at(9.0)]);
+    assert_eq!(differ(&[1.0, 9.0, 2.0], &[1.0, 2.0]), [at(9.0)]);
+    assert_eq!(differ(&[1.0, 2.0], &[1.0, 5.0]), [at(2.0), at(5.0)]);
+    assert_eq!(differ(&[1.0, 2.0, 3.0, 4.0], &[5.0, 2.0, 3.0, 6.0]), [at(1.0), at(5.0), at(4.0), at(6.0)]);
 }

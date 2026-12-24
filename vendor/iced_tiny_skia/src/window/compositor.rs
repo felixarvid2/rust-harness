@@ -1,11 +1,12 @@
 use crate::core::{Color, Rectangle, Size};
 use crate::graphics::compositor::{self, Information};
-use crate::graphics::damage;
+use crate::damage;
 use crate::graphics::error::{self, Error};
 use crate::graphics::{self, Shell, Viewport};
 use crate::clip::Clip;
 use crate::{Layer, Renderer, Settings};
 
+use raw_window_handle::RawWindowHandle;
 use std::collections::VecDeque;
 use std::num::NonZeroU32;
 
@@ -23,6 +24,8 @@ pub struct Surface {
     layer_stack: VecDeque<Vec<Layer>>,
     background_color: Color,
     max_age: u8,
+    /// Whether what is on the screen stays there until it is changed.
+    remembered: bool,
 }
 
 impl crate::graphics::Compositor for Compositor {
@@ -62,6 +65,10 @@ impl crate::graphics::Compositor for Compositor {
         width: u32,
         height: u32,
     ) -> Self::Surface {
+        let remembered = matches!(
+            window.window_handle().map(|handle| handle.as_raw()),
+            Ok(RawWindowHandle::Wayland(_))
+        );
         let window = softbuffer::Surface::new(
             &self.context,
             Box::new(window.clone()) as _,
@@ -74,6 +81,7 @@ impl crate::graphics::Compositor for Compositor {
             layer_stack: VecDeque::new(),
             background_color: Color::TRANSPARENT,
             max_age: 0,
+            remembered,
         };
 
         if width > 0 && height > 0 {
@@ -173,18 +181,46 @@ pub fn present(
         }
     };
 
-    let damage = last_layers
-        .and_then(|last_layers| {
-            (surface.background_color == background_color).then(|| {
-                damage::diff(
-                    last_layers,
-                    renderer.layers(),
-                    |layer| vec![layer.bounds],
-                    Layer::damage,
+    let whole = Rectangle::with_size(viewport.logical_size());
+    let layers = renderer.layers();
+    let since = |old: Option<&Vec<Layer>>| {
+        old.filter(|_| surface.background_color == background_color)
+            .map_or_else(
+                || vec![whole],
+                |old| {
+                    graphics::damage::diff(
+                        old,
+                        layers,
+                        |layer| vec![layer.bounds],
+                        Layer::damage,
+                    )
+                },
+            )
+    };
+    let damage = since(last_layers);
+
+    // What the one who shows the window has to look at again. It is not the
+    // same: there is more than one buffer, and this one can be older than what
+    // is on the screen.
+    let seen: Vec<softbuffer::Rect> = {
+        // Without Wayland it can be that nobody else remembers the window.
+        let parts = if surface.remembered {
+            damage::group(since(surface.layer_stack.front()), whole)
+        } else {
+            vec![whole]
+        };
+
+        parts
+            .into_iter()
+            .filter_map(|part| {
+                pixels_of(
+                    part * viewport.scale_factor() as f32,
+                    physical_size.width,
+                    physical_size.height,
                 )
             })
-        })
-        .unwrap_or_else(|| vec![Rectangle::with_size(viewport.logical_size())]);
+            .collect()
+    };
 
     if damage.is_empty() {
         if let Some(last_layers) = last_layers {
@@ -194,10 +230,7 @@ pub fn present(
         surface.layer_stack.push_front(renderer.layers().to_vec());
         surface.background_color = background_color;
 
-        let damage = damage::group(
-            damage,
-            Rectangle::with_size(viewport.logical_size()),
-        );
+        let damage = damage::group(damage, whole);
 
         let mut pixels = tiny_skia::PixmapMut::from_bytes(
             bytemuck::cast_slice_mut(&mut buffer),
@@ -216,7 +249,28 @@ pub fn present(
     }
 
     on_pre_present();
-    buffer.present().map_err(|_| compositor::SurfaceError::Lost)
+    buffer
+        .present_with_damage(&seen)
+        .map_err(|_| compositor::SurfaceError::Lost)
+}
+
+/// The pixels that a part of the window touches.
+fn pixels_of(
+    part: Rectangle,
+    width: u32,
+    height: u32,
+) -> Option<softbuffer::Rect> {
+    let x = part.x.floor().max(0.0) as u32;
+    let y = part.y.floor().max(0.0) as u32;
+    let right = ((part.x + part.width).ceil().max(0.0) as u32).min(width);
+    let bottom = ((part.y + part.height).ceil().max(0.0) as u32).min(height);
+
+    Some(softbuffer::Rect {
+        x,
+        y,
+        width: NonZeroU32::new(right.checked_sub(x)?)?,
+        height: NonZeroU32::new(bottom.checked_sub(y)?)?,
+    })
 }
 
 pub fn screenshot(

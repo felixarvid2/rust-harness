@@ -25,3 +25,7 @@ debug = false
 # See vendor/iced_tiny_skia/README.md.
 [patch."https://github.com/pop-os/libcosmic"]
 iced_tiny_skia = { path = "vendor/iced_tiny_skia" }
+
+# winit makes a title bar for every window, also for one that has its own.
+[patch.crates-io]
+sctk-adwaita = { path = "vendor/sctk-adwaita" }
