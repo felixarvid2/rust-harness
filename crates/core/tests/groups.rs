@@ -67,9 +67,10 @@ async fn work_of(log: &std::path::Path) {
     };
     assert_eq!((runs.len(), asked("LAGE-1"), asked("LAGE-2")), (2, 2, 1));
     // One word to the user, about the whole.
-    until("a note", || (!notes.lock().unwrap().is_empty()).then_some(())).await;
-    let said = notes.lock().unwrap().iter().filter(|n| matches!(n.what, Said::Done(_) | Said::Failed(_))).map(|n| n.on.clone()).collect::<Vec<_>>();
-    assert_eq!(said, [Some("LAGE-1".to_string())]);
+    // It comes just after the board is changed. A question is a note too.
+    let said = || notes.lock().unwrap().iter().filter(|n| matches!(n.what, Said::Done(_) | Said::Failed(_))).map(|n| n.on.clone()).collect::<Vec<_>>();
+    until("a note", || (!said().is_empty()).then_some(())).await;
+    assert_eq!(said(), [Some("LAGE-1".to_string())]);
     assert_eq!(home.state("lea").runs, 2);
     let sent = std::fs::read_to_string(log).unwrap();
     for t in ["Vi bygger en båt", "You answer for the whole", "- ada: ada", "LAGE-1 is yours to do", "LAGE-2 Skrovet: done", "\"name\": \"board\""] {
