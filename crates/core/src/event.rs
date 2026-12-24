@@ -30,6 +30,9 @@ pub enum Kind {
     Run,
     Search,
     Web,
+    Mail,
+    /// A letter goes out.
+    Send,
     Agent,
     #[default]
     Other,

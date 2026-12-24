@@ -59,6 +59,7 @@ icons! {
     Steps r#"<path d="M10 6h10M10 12h10M10 18h10M3.500 6l1.300 1.300L7 5M3.500 12l1.300 1.300L7 11M3.500 18l1.300 1.300L7 17"/>"#
     Key r#"<circle cx="8" cy="15.500" r="4.500"/><path d="M11.300 12.200L20 3.500M16.500 7l3 3"/>"#
     Person r#"<circle cx="12" cy="8" r="4"/><path d="M4.500 20.500c.5-4 3.500-6 7.500-6s7 2 7.500 6"/>"#
+    Letter r#"<rect x="3" y="5" width="18" height="14" rx="2.500"/><path d="M4 7.500l8 6 8-6"/>"#
     Plug r#"<path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/>"#
     Side r#"<rect x="3" y="4.500" width="18" height="15" rx="2.500"/><path d="M9.500 4.500v15"/>"#
     Panel r#"<rect x="3" y="4.500" width="18" height="15" rx="2.500"/><path d="M14.500 4.500v15"/>"#

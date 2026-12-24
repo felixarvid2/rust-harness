@@ -12,7 +12,8 @@ use crate::{
         self,
         steps::{self, Browser},
     },
-    permission::{Rule, Rules, Verdict},
+    mail,
+    permission::{Access, Mode, Rule, Rules, Verdict},
 };
 
 /// The name the server has with them.
@@ -57,7 +58,7 @@ impl Web {
         let steps = steps::parse(args, &cwd)?;
         let bot = w.home.load(&w.id)?;
         let rules: Rules = bot.allow.into_iter().collect();
-        if rules.judge(crate::permission::Mode::Ask, &cwd, &crate::permission::Access::Browser(steps::hosts(&steps))) != Verdict::Allow {
+        if rules.judge(Mode::Ask, &cwd, &Access::Browser(steps::hosts(&steps))) != Verdict::Allow {
             return Err("the user has not allowed this agent to go there with the browser".into());
         }
         if self.0.as_ref().is_none_or(|(_, b)| !b.is_open()) {
@@ -69,6 +70,31 @@ impl Web {
         let (runtime, b) = self.0.as_mut().expect("just opened");
         Ok(runtime.block_on(b.run(&steps, true)))
     }
+}
+
+/// The mail, for the same reason, only for those that may read it. They are not
+/// asked before they send either: what the user has not allowed is not sent.
+fn post(w: &Work) -> Option<crate::wire::Spec> {
+    let b = w.home.load(&w.id).ok()?;
+    let usable = if b.mode == Mode::Auto || b.allow.contains(&Rule::Mail) { mail::usable() } else { Vec::new() };
+    (!usable.is_empty()).then(|| mail::spec(&usable))
+}
+
+fn mail(w: &Work, args: &Value) -> Result<crate::tools::Outcome, String> {
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let call = mail::parse(args, &cwd)?;
+    let bot = w.home.load(&w.id)?;
+    let rules: Rules = bot.allow.into_iter().collect();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+    runtime.block_on(async {
+        let ready = call.ready().await?;
+        match (rules.judge(bot.mode, &cwd, &ready.access()), ready.access()) {
+            (Verdict::Allow, _) => Ok(ready.go().await),
+            (_, Access::Send { files: true, .. }) => Err("the user has to send files themselves: make a draft".into()),
+            (_, Access::Send { to, .. }) => Err(format!("the user has not allowed letters to {} without a look: make a draft", to.join(", "))),
+            _ => Err("the user has not allowed this agent to use the mail".into()),
+        }
+    })
 }
 
 fn answer(w: &Work, m: &Value, web: &mut Web) -> Option<Value> {
@@ -85,12 +111,15 @@ fn answer(w: &Work, m: &Value, web: &mut Web) -> Option<Value> {
             if Web::is_for(w) {
                 all.push(steps::spec());
             }
+            all.extend(post(w));
             json!({"tools": all.iter().map(|s| json!({"name": s.name, "description": s.description, "inputSchema": s.schema})).collect::<Vec<_>>()})
         }
         "tools/call" => {
             let (name, args) = (m["params"]["name"].as_str().unwrap_or_default(), &m["params"]["arguments"]);
             let done = if name == steps::NAME {
                 web.call(w, args).unwrap_or_else(crate::tools::Outcome::failed)
+            } else if name == mail::NAME {
+                mail(w, args).unwrap_or_else(crate::tools::Outcome::failed)
             } else {
                 tools::call(w, name, args)
             };

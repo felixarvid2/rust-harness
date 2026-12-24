@@ -48,6 +48,10 @@ pub enum Access {
     Web(String),
     /// The agent's own browser, and the sites that it is sent to by name.
     Browser(Vec<String>),
+    /// The user's mailbox, to look in it or to sort it and write drafts.
+    Mail { changes: bool },
+    /// A letter in the user's name. With files: more than its words go out.
+    Send { to: Vec<String>, files: bool },
     /// A tool from an MCP server, by its whole name. True: only looks.
     Other(String, bool),
 }
@@ -78,6 +82,10 @@ pub enum Rule {
     Web,
     /// The browser, but not to begin on the user's own network.
     Browser,
+    /// Reading and sorting the mail, but not sending any.
+    Mail,
+    /// Letters to this address.
+    Send(String),
     Tool(String),
 }
 
@@ -92,6 +100,8 @@ impl From<Rule> for String {
             Rule::Host(h) => format!("host:{h}"),
             Rule::Web => "web".into(),
             Rule::Browser => "browser".into(),
+            Rule::Mail => "mail".into(),
+            Rule::Send(to) => format!("send:{to}"),
             Rule::Tool(t) => format!("tool:{t}"),
         }
     }
@@ -105,10 +115,12 @@ impl TryFrom<String> for Rule {
             None if text == "edits" => Rule::Edits,
             None if text == "web" => Rule::Web,
             None if text == "browser" => Rule::Browser,
+            None if text == "mail" => Rule::Mail,
             Some(("folder", p)) => Rule::Folder(p.into()),
             Some(("run", c)) => Rule::Command(c.trim().into()),
             Some(("exactly", c)) => Rule::Exactly(c.into()),
             Some(("host", h)) => Rule::Host(h.into()),
+            Some(("send", to)) => Rule::Send(to.trim().to_lowercase()),
             Some(("tool", t)) => Rule::Tool(t.into()),
             _ => return Err(format!("not a rule: {text}")),
         })
@@ -126,6 +138,8 @@ impl Rule {
             Rule::Host(h) => h.clone(),
             Rule::Web => crate::words::tr("alla sidor på internet", "every page on the internet").into(),
             Rule::Browser => crate::words::tr("webbläsaren", "the browser").into(),
+            Rule::Mail => crate::words::tr("att läsa och sortera e-posten", "reading and sorting the mail").into(),
+            Rule::Send(to) => format!("{} {to}", crate::words::tr("brev till", "mail to")),
             Rule::Tool(t) => t.clone(),
         }
     }
@@ -146,7 +160,7 @@ impl Rules {
     }
 
     pub fn judge(&self, mode: Mode, cwd: &Path, access: &Access) -> Verdict {
-        if mode == Mode::Plan && matches!(access, Access::Write(_)) {
+        if mode == Mode::Plan && matches!(access, Access::Write(_) | Access::Mail { changes: true } | Access::Send { .. }) {
             return Verdict::Refuse("the user has chosen plan mode: nothing may be changed. Present the plan instead.");
         }
         if mode == Mode::Auto || matches!(access, Access::None) {
@@ -156,6 +170,7 @@ impl Rules {
             Access::None => None,
             Access::Read(p) if secret(p) => None,
             Access::Read(p) if within(p, cwd) || within(p, &crate::browser::all_downloads()) => return Verdict::Allow,
+            Access::Read(p) if self.0.contains(&Rule::Mail) && within(p, &crate::mail::files()) => return Verdict::Allow,
             Access::Read(p) => {
                 if self.0.iter().any(|r| matches!(r, Rule::Folder(f) if within(p, f))) {
                     return Verdict::Allow;
@@ -179,6 +194,17 @@ impl Rules {
                 match near.find(|h| !self.0.contains(&Rule::Host((*h).clone()))) {
                     Some(h) => Some(Rule::Host(h.clone())),
                     None => Some(Rule::Browser),
+                }
+            }
+            Access::Mail { .. } => Some(Rule::Mail),
+            // Files, and several who are new to it, are looked at each time.
+            Access::Send { files: true, .. } => None,
+            Access::Send { to, .. } => {
+                let mut new: Vec<Rule> = to.iter().map(|t| Rule::Send(t.clone())).filter(|r| !self.0.contains(r)).collect();
+                match new.len() {
+                    0 => return Verdict::Allow,
+                    1 => new.pop(),
+                    _ => None,
                 }
             }
             Access::Other(_, true) => return Verdict::Allow,
@@ -363,6 +389,8 @@ mod tests {
     fn rules_are_saved_as_words() {
         for (text, r) in [
             ("web", Rule::Web),
+            ("mail", Rule::Mail),
+            ("send:bo@x.se", Rule::Send("bo@x.se".into())),
             ("edits", Rule::Edits),
             ("run:df -h", Rule::Command("df -h".into())),
             ("exactly:a: b", Rule::Exactly("a: b".into())),
@@ -379,6 +407,29 @@ mod tests {
             assert!(!ok(Access::Run(no.into())), "{no}");
         }
         assert!(!ok(Access::Web("192.168.1.1".into())) && !ok(Access::Web("localhost".into())));
+    }
+
+    #[test]
+    fn letters() {
+        let mut rules = Rules::default();
+        let send = |to: &[&str], files| Access::Send { to: to.iter().map(|t| t.to_string()).collect(), files };
+        let look = Access::Mail { changes: false };
+        let judge = |r: &Rules, a: &Access| r.judge(Mode::Edits, &cwd(), a);
+        assert_eq!(judge(&rules, &look), Verdict::Ask(Some(Rule::Mail)));
+        rules.add(Rule::Mail);
+        assert_eq!(judge(&rules, &look), Verdict::Allow);
+        assert_eq!(judge(&rules, &Access::Read(crate::mail::files().join("a.pdf"))), Verdict::Allow);
+        // To read is not to send, and one who gets letters is not everyone.
+        let bo = Rule::Send("bo@x.se".into());
+        assert_eq!(judge(&rules, &send(&["bo@x.se"], false)), Verdict::Ask(Some(bo.clone())));
+        assert_eq!(judge(&rules, &send(&["bo@x.se", "c@x.se"], false)), Verdict::Ask(None));
+        rules.add(bo);
+        assert_eq!(judge(&rules, &send(&["bo@x.se"], false)), Verdict::Allow);
+        assert_eq!(judge(&rules, &send(&["bo@x.se"], true)), Verdict::Ask(None));
+        assert_eq!(judge(&rules, &send(&["bo@x.se", "c@x.se"], false)), Verdict::Ask(Some(Rule::Send("c@x.se".into()))));
+        assert!(matches!(rules.judge(Mode::Plan, &cwd(), &send(&["bo@x.se"], false)), Verdict::Refuse(_)));
+        assert!(matches!(rules.judge(Mode::Plan, &cwd(), &Access::Mail { changes: true }), Verdict::Refuse(_)));
+        assert_eq!(rules.judge(Mode::Plan, &cwd(), &look), Verdict::Allow);
     }
 
     #[test]

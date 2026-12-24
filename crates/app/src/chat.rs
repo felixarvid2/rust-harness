@@ -282,6 +282,7 @@ pub fn picture(k: Kind) -> Icon {
         Kind::Run => Icon::Terminal,
         Kind::Search => Icon::Search,
         Kind::Web => Icon::Globe,
+        Kind::Mail | Kind::Send => Icon::Letter,
         Kind::Agent => Icon::Agent,
         Kind::Other => Icon::Wrench,
     }

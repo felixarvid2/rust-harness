@@ -20,6 +20,7 @@ use tokio::io::AsyncReadExt;
 use crate::{
     browser::{self, steps},
     event::{Change, Image, Kind, Step, StepStatus},
+    mail,
     permission::{Access, real},
     wire::{Spec, UNREADABLE},
 };
@@ -72,6 +73,10 @@ pub fn specs() -> Vec<Spec> {
     if browser::program().is_some() {
         all.push(steps::spec());
     }
+    let mailboxes = mail::usable();
+    if !mailboxes.is_empty() {
+        all.push(mail::spec(&mailboxes));
+    }
     all
 }
 
@@ -92,6 +97,7 @@ pub enum Action {
     Ls { path: PathBuf },
     Fetch { url: reqwest::Url },
     Browser(Vec<steps::Step>),
+    Mail(mail::Call),
     Plan(Vec<Step>),
     Task { title: String, prompt: String },
 }
@@ -189,6 +195,7 @@ impl Action {
                 Action::Fetch { url }
             }
             steps::NAME => Action::Browser(steps::parse(args, cwd)?),
+            mail::NAME => Action::Mail(mail::parse(args, cwd)?),
             PLAN => {
                 let steps = args.get("steps").and_then(Value::as_array).ok_or("steps is missing")?;
                 let step = |s: &Value| {
@@ -215,6 +222,7 @@ impl Action {
             Action::Bash { command, .. } => Access::Run(command.clone()),
             Action::Fetch { url } => Access::Web(url.host_str().unwrap_or_default().into()),
             Action::Browser(steps) => Access::Browser(steps::hosts(steps)),
+            Action::Mail(_) => Access::Mail { changes: true },
             Action::Plan(_) | Action::Task { .. } => Access::None,
         }
     }
@@ -226,6 +234,7 @@ impl Action {
             Action::Bash { .. } => Kind::Run,
             Action::Grep { .. } | Action::Glob { .. } => Kind::Search,
             Action::Fetch { .. } | Action::Browser(_) => Kind::Web,
+            Action::Mail(m) => m.kind(),
             Action::Task { .. } => Kind::Agent,
             Action::Plan(_) => Kind::Other,
         }
@@ -253,6 +262,7 @@ impl Action {
             Action::Glob { pattern, path } => format!("{pattern}{}", at(path)),
             Action::Fetch { url } => url.to_string(),
             Action::Browser(steps) => steps::title(steps),
+            Action::Mail(m) => m.title(),
             Action::Plan(steps) => format!("{}", steps.len()),
             Action::Task { title, .. } => title.clone(),
         }
@@ -302,7 +312,7 @@ impl Action {
             Action::Bash { command, timeout } => bash(&command, cwd, timeout, more).await,
             Action::Fetch { url } => fetch(url).await,
             Action::Plan(_) => Outcome::ok("The user sees the plan."),
-            Action::Task { .. } | Action::Browser(_) => Outcome::failed("not possible here"),
+            Action::Task { .. } | Action::Browser(_) | Action::Mail(_) => Outcome::failed("not possible here"),
             quiet => {
                 let (cwd, seen) = (cwd.to_path_buf(), seen.clone());
                 tokio::task::spawn_blocking(move || quiet.on_disk(&cwd, &seen))
@@ -839,7 +849,7 @@ async fn fetch(url: reqwest::Url) -> Outcome {
 }
 
 /// The readable part of a web page, with its links.
-fn page_text(html: &str) -> String {
+pub fn page_text(html: &str) -> String {
     let mut out = String::new();
     let mut rest = html;
     let mut href: Option<String> = None;

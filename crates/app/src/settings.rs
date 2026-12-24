@@ -32,6 +32,7 @@ use crate::{
 pub enum Tab {
     Accounts,
     Models,
+    Mail,
     System,
     Tools,
     General,
@@ -39,7 +40,7 @@ pub enum Tab {
 
 impl Tab {
     pub fn all() -> Vec<Tab> {
-        let mut all = vec![Tab::Accounts, Tab::Models, Tab::System, Tab::Tools, Tab::General];
+        let mut all = vec![Tab::Accounts, Tab::Models, Tab::Mail, Tab::System, Tab::Tools, Tab::General];
         all.retain(|t| *t != Tab::System || loriner_core::system::present());
         all
     }
@@ -48,6 +49,7 @@ impl Tab {
         match self {
             Tab::Accounts => tr("Konton", "Accounts"),
             Tab::Models => tr("API-nycklar", "API keys"),
+            Tab::Mail => tr("E-post", "Mail"),
             Tab::System => tr("Datorns egen AI", "The computer's own AI"),
             Tab::Tools => tr("Verktyg (MCP)", "Tools (MCP)"),
             Tab::General => tr("Allmänt", "General"),
@@ -58,6 +60,7 @@ impl Tab {
         match self {
             Tab::Accounts => Icon::Person,
             Tab::Models => Icon::Key,
+            Tab::Mail => Icon::Letter,
             Tab::System => Icon::Chip,
             Tab::Tools => Icon::Plug,
             Tab::General => Icon::Sliders,
@@ -148,6 +151,7 @@ pub struct Settings {
     tried: HashMap<String, Result<usize, String>>,
     form: Form,
     server: (String, String, String),
+    pub mail: crate::mail::Form,
     instructions: text_editor::Content,
 }
 
@@ -170,6 +174,7 @@ impl Settings {
             tried: HashMap::new(),
             form: Form::default(),
             server: Default::default(),
+            mail: Default::default(),
             instructions: text_editor::Content::with_text(&config.instructions),
         }
     }
@@ -184,6 +189,7 @@ impl Settings {
 
     /// Ask the programs whether they are signed in, those that are not known.
     pub fn look(&mut self, again: bool) -> Task<Message> {
+        self.mail.look();
         let mut tasks = Vec::new();
         for a in Account::ALL {
             let known = matches!(self.status.get(&a), Some(Status::SignedIn(_)));
@@ -473,6 +479,7 @@ pub fn view(a: &App, tab: Tab) -> El<'_> {
     let inside = match tab {
         Tab::Accounts => all_accounts(a),
         Tab::Models => keys(a),
+        Tab::Mail => crate::mail::view(a),
         Tab::System => system(a),
         Tab::Tools => tools(a),
         Tab::General => general(a),

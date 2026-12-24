@@ -1,5 +1,6 @@
 //! A pretend model and empty folders. They come from the environment, which
 //! belongs to the whole program, so each file of tests has one test.
+#![allow(dead_code)] // Not all of them use all of it.
 
 use std::{
     io::{BufRead, BufReader},

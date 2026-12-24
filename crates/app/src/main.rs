@@ -13,6 +13,7 @@ mod composer;
 mod groups;
 mod icons;
 mod live;
+mod mail;
 mod notify;
 mod picker;
 mod settings;
