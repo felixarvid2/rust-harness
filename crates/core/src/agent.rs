@@ -210,9 +210,11 @@ impl Run<'_> {
                 } else if text.trim().is_empty() && self.helper.is_none() {
                     return Err(tr("modellen sade ingenting", "the model said nothing").into());
                 }
-                return Ok(text);
+                let Some(more) = self.heard() else { return Ok(text) };
+                self.keep(&mut history, Msg::user(more));
+                continue;
             }
-            let results = if reply.stop == Stop::Length {
+            let mut results = if reply.stop == Stop::Length {
                 cut += 1;
                 if cut > 3 {
                     return Err(tr("svaret blir för långt för modellen", "the answer is too long for the model").into());
@@ -222,6 +224,7 @@ impl Run<'_> {
             } else {
                 self.do_all(&calls).await
             };
+            results.extend(self.heard().map(Part::Text));
             self.keep(&mut history, Msg { role: Role::User, parts: results, from: None });
             if self.helper.is_none() {
                 self.own.half.lock().unwrap().results.clear();
@@ -270,6 +273,11 @@ impl Run<'_> {
             self.own.half.lock().unwrap().text.clear();
         }
         Ok(reply)
+    }
+
+    /// What the user has written meanwhile. Not for helpers.
+    fn heard(&self) -> Option<String> {
+        if self.helper.is_none() { self.out.heard() } else { None }
     }
 
     fn say(&self, e: Event) {
@@ -350,6 +358,9 @@ impl Run<'_> {
             self.out.send(Event::ToolOutput { id: call.clone(), text: format!("{name}  {}\n", tool.title) });
         }
         self.say(Event::ToolStart(tool.clone()));
+        if !tools::looks(name) && self.p.work.is_none() {
+            self.out.remember(cwd).await;
+        }
         let done = match (action, own) {
             (Some(Err(e)), _) => Outcome::failed(e),
             (Some(Ok(a)), _) => self.act(tool, a).await,

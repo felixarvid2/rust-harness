@@ -103,7 +103,7 @@ macro_rules! inks {
         }
     )*};
 }
-inks! { in_good good in_warn warn in_bad bad in_soft soft_ink }
+inks! { in_good good in_warn warn in_bad bad in_soft soft_ink in_accent accent }
 
 /// On one line, with three dots where it is cut.
 pub fn one<'a>(t: Text<'a>) -> Text<'a> {

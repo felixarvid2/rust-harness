@@ -63,6 +63,10 @@ pub struct Config {
     /// The program that the agents browse with, "off" for none. Empty: the
     /// first that is found.
     pub browser: String,
+    /// What the agents search the web with: a service that there is a key for,
+    /// or the address of a SearXNG. Empty: the first that there is a key for.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub search: String,
     /// Text after the built-in instructions.
     pub instructions: String,
     #[serde(rename = "provider")]

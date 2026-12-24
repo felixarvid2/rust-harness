@@ -21,6 +21,7 @@ use loriner_core::{
     event,
     paths,
     permission::Mode,
+    transcript::Entry,
     wire::Effort,
     words::tr,
 };
@@ -28,6 +29,7 @@ use loriner_core::{
 use crate::{
     app::{self, App, Menu, Message},
     chat::{self, COLUMN},
+    hint::Message as Hint,
     icons::{Icon, colored, icon},
     style::*,
     words,
@@ -90,16 +92,34 @@ pub fn with<'a>(a: &'a App, page: El<'a>) -> El<'a> {
     if let Some(q) = a.now.session.transcript.asks.first() {
         notes.push(asks(a, q));
     }
+    if let Some((entry, files)) = &a.now.going {
+        notes.push(going(a, *entry, files));
+    } else if a.now.was_longer && !a.now.busy() {
+        let inside = row![
+            colored(Icon::Undo, 14, soft_ink),
+            one(soft(tr("Du har gått tillbaka. Det som togs bort finns kvar tills du skickar något.", "You went back. What was taken away is kept until you send something."))).width(Length::Fill),
+            word(None, tr("Ångra", "Undo"), QUIET, Message::Forward),
+        ];
+        notes.push(container(inside.spacing(9).align_y(Alignment::Center)).padding([4, 8, 4, 14]).class(lined(raised, hair, 12.0)).into());
+    }
     if let Some(n) = &a.now.next {
+        let when = if a.now.hears() && a.now.images.is_empty() {
+            tr("Agenten får det vid nästa steg:", "The agent gets it at its next step:")
+        } else {
+            tr("Skickas när agenten är klar:", "Sent when the agent is done:")
+        };
         let inside = row![
             colored(Icon::Up, 14, soft_ink),
-            soft(tr("Skickas när agenten är klar:", "Sent when the agent is done:")),
+            soft(when),
             one(text::caption(n.as_str())).width(Length::Fill),
             sign(Icon::Pencil, tr("Ändra", "Edit"), QUIET, Message::TakeBack),
         ];
         notes.push(
             container(inside.spacing(9).align_y(Alignment::Center)).padding([4, 8, 4, 14]).class(lined(raised, hair, 12.0)).into(),
         );
+    }
+    if a.hints.is_open() {
+        notes.push(crate::hint::view(a));
     }
     if let Some(run) = crate::agents::under(a) {
         let below = container(run).padding([0, 16, 14, 16]).max_width(COLUMN + 32.0);
@@ -110,6 +130,42 @@ pub fn with<'a>(a: &'a App, page: El<'a>) -> El<'a> {
     let notes = container(cosmic::widget::column::with_children(notes).spacing(8)).padding([0.0, 0.0, gap, 0.0]);
     let below = column![notes, composer(a)].width(Length::Fill).max_width(COLUMN);
     column![page, container(container(below).padding([0, 16, 14, 16]).max_width(COLUMN + 32.0)).center_x(Length::Fill)].into()
+}
+
+/// Whether to go back to before a question, and what happens to the files.
+fn going<'a>(a: &'a App, entry: usize, files: &'a [String]) -> El<'a> {
+    let after = a.now.session.transcript.entries[entry..].iter().filter(|e| matches!(e, Entry::User { .. })).count();
+    let about = if after == 1 {
+        tr("Frågan och svaret på den tas bort ur samtalet.", "The question and its answer are taken out of the conversation.").to_string()
+    } else {
+        format!("{after} {}", tr("frågor och svaren på dem tas bort ur samtalet.", "questions and their answers are taken out of the conversation."))
+    };
+    let mut all = column![
+        row![colored(Icon::Undo, 17, accent), text::heading(tr("Gå tillbaka till före frågan?", "Go back to before the question?"))].spacing(10).align_y(Alignment::Center),
+        soft(about).wrapping(Wrapping::WordOrGlyph),
+    ]
+    .spacing(9);
+    let mut buttons = row![].spacing(8);
+    if files.is_empty() {
+        buttons = buttons.push(word(None, tr("Gå tillbaka", "Go back"), PRIMARY, Message::ReallyBack(false)));
+    } else {
+        const FEW: usize = 6;
+        let mut list = column![soft(tr("Filer som har ändrats sedan dess:", "Files that have changed since:"))].spacing(2);
+        for f in files.iter().take(FEW) {
+            let path = std::path::Path::new(f);
+            let shown = path.strip_prefix(&a.now.session.meta.cwd).map_or_else(|_| paths::short(path), |p| p.display().to_string());
+            list = list.push(one_end(text::caption(shown)));
+        }
+        if files.len() > FEW {
+            list = list.push(soft(format!("… {} {}", files.len() - FEW, tr("till", "more"))));
+        }
+        all = all.push(list);
+        buttons = buttons
+            .push(word(None, tr("Gå tillbaka med filerna", "Go back with the files"), PRIMARY, Message::ReallyBack(true)))
+            .push(word(None, tr("Bara samtalet", "Only the conversation"), NORMAL, Message::ReallyBack(false)));
+    }
+    all = all.push(buttons.push(word(None, tr("Nej", "No"), NORMAL, Message::Back(None))));
+    container(all).padding(14).width(Length::Fill).class(lined(raised, |t| Color { a: 0.45, ..accent(t) }, 16.0)).into()
 }
 
 /// The agent wants to do something.
@@ -154,14 +210,18 @@ fn asks<'a>(a: &'a App, q: &'a event::Ask) -> El<'a> {
         .into()
 }
 
-fn keys(k: KeyPress) -> Option<Binding<Message>> {
+fn keys(k: KeyPress, hints: bool) -> Option<Binding<Message>> {
+    let hint = |m: Hint| Some(Binding::Custom(Message::Hint(m)));
     match k.key.as_ref() {
+        Key::Named(Named::ArrowUp) if hints => hint(Hint::Move(-1)),
+        Key::Named(Named::ArrowDown) if hints => hint(Hint::Move(1)),
+        Key::Named(Named::Enter | Named::Tab) if hints && !k.modifiers.shift() => hint(Hint::Take(None)),
         Key::Named(Named::Enter) if matches!(k.status, text_editor::Status::Focused { .. }) => {
             Some(if k.modifiers.shift() || k.modifiers.alt() { Binding::Enter } else { Binding::Custom(Message::Send) })
         }
         // The window's own.
         Key::Named(Named::Escape) => None,
-        Key::Character(c) if k.modifiers.command() && matches!(c, "n" | "k" | "b" | "," | "y" | "d") => None,
+        Key::Character(c) if k.modifiers.command() && matches!(c, "n" | "k" | "b" | "," | "y" | "d" | "f") => None,
         Key::Character("v") if k.modifiers.command() => {
             let paste = Binding::from_key_press(k)?;
             Some(Binding::Sequence(vec![paste, Binding::Custom(Message::Paste)]))
@@ -172,9 +232,13 @@ fn keys(k: KeyPress) -> Option<Binding<Message>> {
 
 fn composer(a: &App) -> El<'_> {
     let hint = if a.now.busy() {
-        tr("Skriv nästa fråga medan agenten arbetar", "Write the next question while the agent works")
+        if a.now.hears() {
+            tr("Säg något till agenten medan den arbetar", "Tell the agent something while it works")
+        } else {
+            tr("Skriv nästa fråga medan agenten arbetar", "Write the next question while the agent works")
+        }
     } else if a.now.session.is_empty() {
-        tr("Beskriv vad du vill ha gjort", "Describe what you want done")
+        tr("Beskriv vad du vill ha gjort. @ för filer, / för promptar", "Describe what you want done. @ for files, / for prompts")
     } else {
         tr("Fortsätt samtalet", "Go on with the conversation")
     };
@@ -185,7 +249,7 @@ fn composer(a: &App) -> El<'_> {
         .context_menu(false)
         .placeholder(hint)
         .on_action(Message::Edit)
-        .key_binding(keys)
+        .key_binding(|k| keys(k, a.hints.is_open()))
         .padding([12, 14])
         .size(14.5)
         .min_height(46)
@@ -282,7 +346,7 @@ fn chips(a: &App) -> El<'_> {
     line = line.push(if busy && empty {
         round(Icon::Stop, tr("Stoppa (Esc)", "Stop (Esc)"), NORMAL, Some(Message::Stop))
     } else {
-        let about = if busy { tr("Skicka när agenten är klar (Enter)", "Send when the agent is done (Enter)") } else { tr("Skicka (Enter)", "Send (Enter)") };
+        let about = if busy && !a.now.hears() { tr("Skicka när agenten är klar (Enter)", "Send when the agent is done (Enter)") } else { tr("Skicka (Enter)", "Send (Enter)") };
         round(Icon::Up, about, PRIMARY, (!empty).then_some(Message::Send))
     });
     line.into()
@@ -307,6 +371,15 @@ fn folders(a: &App) -> El<'_> {
         .into(),
     );
     items.push(choice(Some(Icon::Search), tr("Bläddra…", "Browse…"), "", false, Message::Browse));
+    if a.repo.here && !loriner_core::git::is_copy(here) {
+        items.push(choice(
+            Some(Icon::Branch),
+            tr("Egen arbetskopia", "A working copy of its own"),
+            tr("En egen gren, så att flera kan arbeta samtidigt", "A branch of its own, so that several can work at once"),
+            false,
+            Message::Repo(crate::repo::Message::Copy),
+        ));
+    }
     menu(items, 340.0)
 }
 

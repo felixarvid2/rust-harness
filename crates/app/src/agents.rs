@@ -53,6 +53,10 @@ pub enum Page {
     Issue(String, u32),
     /// The browser of an agent. Without a name: of the conversations.
     Browser(String),
+    /// What is not committed in the folder of the conversation.
+    Changes,
+    /// A file, as the conversation has changed it.
+    File(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -847,6 +851,7 @@ pub fn title(a: &App) -> Option<&str> {
         Page::All => Some(tr("Agenter", "Agents")),
         Page::One(id, _) => a.agents.get(id).map(|s| s.bot.name.as_str()),
         Page::Browser(of) => Some(crate::browser::title(a, of)),
+        Page::Changes | Page::File(_) => Some(tr("Ändringar", "Changes")),
         page => groups::title(a, page),
     }
 }
@@ -865,6 +870,7 @@ pub fn view<'a>(a: &'a App, page: &'a Page) -> El<'a> {
             Some(s) => one_of_them(a, s, *part, all),
             None => all,
         },
+        Page::Changes | Page::File(_) => crate::repo::view(a, page, all),
         page => groups::view(a, page, all),
     };
     let page_of = scrollable(container(container(all).padding(28).max_width(816)).center_x(Length::Fill)).id(page_id()).width(Length::Fill).height(Length::Fill);

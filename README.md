@@ -22,9 +22,14 @@ An AI agent for Linux, written in Rust, with an app of its own. You choose a fol
 - **Standing agents** with a name, instructions, a memory, skills and routines.
 - **Groups of agents** that share a board and a chat, and work at the same time. They can also be reached from Linear.
 - **A browser** for the agents, which you can watch and take over.
+- **Web search** for the agents, with a key for Brave, Tavily or Exa, or a SearXNG of your own.
 - **Gmail** for the agents: search, read, sort, write drafts and send.
 - **The system agent and the local model** of the [LFS build](https://github.com/felixarvid2/LFS), when the app runs there.
-- A plan, changed files with undo, MCP servers, pictures, effort, and several conversations at a time.
+- **Go back** to an earlier question, with the files or without, or branch off from any answer.
+- **Tell it something while it works**, and it gets to know at its next step.
+- **Git in the window**: see what is changed, commit, and let a conversation have a working copy of its own.
+- **Search** all conversations, **`@file`** and **`/prompts`** as you write, and skills.
+- A plan, changed files with undo, MCP servers, pictures, effort, what it has cost, and several conversations at a time.
 - The same engine in the terminal: `loriner run "…"`.
 - In English and Swedish. The language follows the computer, and can be changed under *Settings → General*.
 
@@ -79,6 +84,22 @@ With an API key none of the programs are needed; Loriner then does everything it
 | Plan | reads and plans, changes nothing |
 
 Commands run as you, without a sandbox. Read what the question says before you answer, and use *On its own* only where a mistake does no harm.
+
+## The conversation
+
+**While it works** you can write on. An agent with an API key, and Codex, gets it at its next step; the others when they are done.
+
+**Go back** with the arrow beside a question. It is put where you write, so that you can ask in another way. The files that have been changed since then can go back too, whoever changed them: what the agent's tools have written always, and in a git project also what its commands have done. Nothing is lost until you send something new. The branch sign under an answer makes a new conversation from there.
+
+**`@`** finds a file in the folder. **`/`** finds a prompt that is saved: `/review`, `/init`, or your own, as `NAME.md` in `.loriner/prompts` in the project or in `~/.config/loriner/prompts`. Those in `.claude/commands` are found too. `$ARGUMENTS` is what you write after the name.
+
+**Skills** are instructions for certain tasks, as `NAME/SKILL.md` in `.agents/skills` or `.claude/skills` in the project, or in `~/.config/loriner/skills`. The agent sees a line about each, and reads the whole when it is of use.
+
+**Changes** (the branch sign at the top, in a git project) shows what is not committed. Choose the files, write what they do, and commit.
+
+**A working copy of its own**, in the folder menu of a new conversation, lets it work on a branch in a folder beside yours, so that several can change the same project at once. *Bring home and finish* merges it into the branch you were on. If the two do not fit together, nothing is merged and you are told.
+
+Under the dots beside a conversation you can rename it, pin it at the top, copy it or save it as Markdown. What the models have read, written and cost is under *Settings → Usage*.
 
 ## Standing agents
 
@@ -145,6 +166,10 @@ An agent has a browser of its own for pages that need JavaScript, a login or a c
 
 `browser` in `config.toml` chooses the program, or `"off"`. Some sites turn away browsers without a window.
 
+## Web search
+
+Claude, Codex and Google's program search with their own. For models with an API key, choose a service under *Settings → Tools*: Brave Search, Tavily or Exa with a key, or the address of a [SearXNG](https://docs.searxng.org) that has `json` among `search.formats`. Without one the agents have no such tool, but can still fetch pages. They do not ask before they search, and what they search for is sent to the service. `search` in `config.toml` chooses between several, or `"off"`.
+
 ## Gmail
 
 With [Himalaya](https://github.com/pimalaya/himalaya) the agents can search, read and sort your mail, save attachments, write drafts and send. To connect:
@@ -187,7 +212,11 @@ loriner key deepseek
 loriner run -m deepseek/deepseek-v4-pro "What does the project do?"
 ```
 
-`loriner --help` shows the rest. Questions about permission are answered in the terminal; without one they are denied, unless `--mode` says otherwise.
+```bash
+loriner run -c "And how is it tested?"
+```
+
+`-c` goes on with the folder's latest conversation, and `loriner find WORDS` searches them all. `loriner --help` shows the rest. Questions about permission are answered in the terminal; without one they are denied, unless `--mode` says otherwise.
 
 ## Shortcuts
 
@@ -195,6 +224,8 @@ loriner run -m deepseek/deepseek-v4-pro "What does the project do?"
 |---|---|
 | Enter / Shift+Enter | send / new line |
 | Ctrl N | new conversation |
+| Ctrl F | search all conversations |
+| `@` / `/` | a file / a saved prompt |
 | Ctrl K | change the model |
 | Ctrl B | the list of conversations |
 | Ctrl , | settings |
@@ -208,7 +239,9 @@ loriner run -m deepseek/deepseek-v4-pro "What does the project do?"
 |---|---|
 | `~/.config/loriner/config.toml` | settings, providers of your own, MCP servers |
 | `~/.local/share/loriner/keys.json` | the API keys, Linear's secrets and the app passwords, in plain text but readable only by you |
+| `~/.config/loriner/prompts/`, `skills/` | your own prompts and skills |
 | `~/.local/share/loriner/sessions/` | the conversations |
+| `~/.local/share/loriner/copies/` | the conversations' own working copies |
 | `~/.local/share/loriner/agents/` | the agents: `agent.toml`, `memory.md`, `skills/`, `files/` and `browser/` for each |
 | `~/.local/share/loriner/groups/` | the groups, with their boards |
 | `~/.local/share/loriner/browser/` | the conversations' browser |
@@ -227,7 +260,7 @@ cargo test --workspace
 
 The browser's test needs a Chromium, and does nothing without one.
 
-`vendor/iced_tiny_skia` is the part of COSMIC's toolkit that draws the window, made faster; its README tells what is changed.
+`vendor/iced_tiny_skia` is the part of COSMIC's toolkit that draws the window, made faster, and `vendor/sctk-adwaita` stands in for a title bar that is never shown. Their READMEs tell what is changed.
 
 ### Is it any good?
 
@@ -241,7 +274,7 @@ python3 tools/eval/run.py -m deepseek/deepseek-v4.1-flash -o new.jsonl
 python3 tools/eval/run.py --show old.jsonl new.jsonl
 ```
 
-The engine is made for strong models, and leaves the work to them. It has a short instruction and nine tools, and one more each for the browser and the mail, does not correct, comment on or remind of anything, and the model has the last word. What it does see to:
+The engine is made for strong models, and leaves the work to them. It has a short instruction and nine tools, and one more each for searching the web, the browser and the mail, does not correct, comment on or remind of anything, and the model has the last word. What it does see to:
 
 - Your files and your computer: what needs your yes, and that a file is not written over unread.
 - That each provider gets the conversation the way it wants it.

@@ -22,6 +22,7 @@ use crate::{
     event::{Change, Image, Kind, Step, StepStatus},
     mail,
     permission::{Access, real},
+    search,
     wire::{Spec, UNREADABLE},
 };
 
@@ -70,6 +71,7 @@ pub fn specs() -> Vec<Spec> {
             what you write here. Several can run at once.",
             &["title", "prompt"], json!({"title": s("A few words."), "prompt": s("What to find out.")})),
     ];
+    all.extend(search::spec());
     if browser::program().is_some() {
         all.push(steps::spec());
     }
@@ -82,7 +84,7 @@ pub fn specs() -> Vec<Spec> {
 
 /// The tools that only look.
 pub fn looks(name: &str) -> bool {
-    matches!(name, "read" | "grep" | "glob" | "web_fetch")
+    matches!(name, "read" | "grep" | "glob" | "web_fetch" | search::NAME)
 }
 
 /// A call that has been understood.
@@ -96,6 +98,7 @@ pub enum Action {
     Glob { pattern: String, path: PathBuf },
     Ls { path: PathBuf },
     Fetch { url: reqwest::Url },
+    WebSearch { query: String },
     Browser(Vec<steps::Step>),
     Mail(mail::Call),
     Plan(Vec<Step>),
@@ -194,6 +197,7 @@ impl Action {
                 }
                 Action::Fetch { url }
             }
+            search::NAME => Action::WebSearch { query: text("query")? },
             steps::NAME => Action::Browser(steps::parse(args, cwd)?),
             mail::NAME => Action::Mail(mail::parse(args, cwd)?),
             PLAN => {
@@ -223,7 +227,8 @@ impl Action {
             Action::Fetch { url } => Access::Web(url.host_str().unwrap_or_default().into()),
             Action::Browser(steps) => Access::Browser(steps::hosts(steps)),
             Action::Mail(_) => Access::Mail { changes: true },
-            Action::Plan(_) | Action::Task { .. } => Access::None,
+            // Whoever gave the key has said yes to it.
+            Action::WebSearch { .. } | Action::Plan(_) | Action::Task { .. } => Access::None,
         }
     }
 
@@ -233,7 +238,7 @@ impl Action {
             Action::Edit { .. } | Action::Write { .. } => Kind::Edit,
             Action::Bash { .. } => Kind::Run,
             Action::Grep { .. } | Action::Glob { .. } => Kind::Search,
-            Action::Fetch { .. } | Action::Browser(_) => Kind::Web,
+            Action::Fetch { .. } | Action::WebSearch { .. } | Action::Browser(_) => Kind::Web,
             Action::Mail(m) => m.kind(),
             Action::Task { .. } => Kind::Agent,
             Action::Plan(_) => Kind::Other,
@@ -261,6 +266,7 @@ impl Action {
             }
             Action::Glob { pattern, path } => format!("{pattern}{}", at(path)),
             Action::Fetch { url } => url.to_string(),
+            Action::WebSearch { query } => query.clone(),
             Action::Browser(steps) => steps::title(steps),
             Action::Mail(m) => m.title(),
             Action::Plan(steps) => format!("{}", steps.len()),
@@ -302,7 +308,7 @@ impl Action {
         if before.as_deref() == Some(after.as_str()) {
             return Err("that changes nothing".into());
         }
-        Ok(Some(Change { path: path.display().to_string(), before, after }))
+        Ok(Some(Change { path: path.display().to_string(), before, after, gone: false }))
     }
 
     /// Do it. `more` hears the output of a command as it comes. A call that is
@@ -311,6 +317,7 @@ impl Action {
         match self {
             Action::Bash { command, timeout } => bash(&command, cwd, timeout, more).await,
             Action::Fetch { url } => fetch(url).await,
+            Action::WebSearch { query } => search::run(&query).await,
             Action::Plan(_) => Outcome::ok("The user sees the plan."),
             Action::Task { .. } | Action::Browser(_) | Action::Mail(_) => Outcome::failed("not possible here"),
             quiet => {

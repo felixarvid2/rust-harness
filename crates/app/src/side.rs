@@ -5,7 +5,7 @@ use std::path::Path;
 
 use cosmic::{
     iced::{Alignment, Background, Border, Length, widget::row},
-    widget::{button, column, container, scrollable, space, text},
+    widget::{button, column, container, popover, scrollable, space, text, text_input},
 };
 use loriner_core::{
     event::StepStatus,
@@ -16,9 +16,10 @@ use loriner_core::{
 
 use crate::{
     agents,
-    app::{App, Message},
+    app::{self, App, Menu, Message},
     groups,
     icons::{Icon, colored, icon},
+    kept::{kept, looks},
     settings::Tab,
     style::*,
 };
@@ -78,9 +79,9 @@ fn folder_name(p: &Path) -> String {
 }
 
 /// By folder, the one used last at the top.
-pub fn by_folder(metas: &[Meta]) -> Vec<(&Path, Vec<&Meta>)> {
+pub fn by_folder<'a>(metas: &[&'a Meta]) -> Vec<(&'a Path, Vec<&'a Meta>)> {
     let mut all: Vec<(&Path, Vec<&Meta>)> = Vec::new();
-    for m in metas {
+    for m in metas.iter().copied() {
         match all.iter_mut().find(|(f, _)| *f == m.cwd) {
             Some((_, l)) => l.push(m),
             None => all.push((&m.cwd, vec![m])),
@@ -96,8 +97,16 @@ fn conversations(a: &App) -> El<'_> {
             container(soft(tr("Samtalen samlas här, mapp för mapp.", "Conversations gather here, folder by folder."))).padding([8, 10]),
         );
     }
+    let look = looks();
+    let mut pinned = a.metas.iter().filter(|m| m.pinned).peekable();
+    if pinned.peek().is_some() {
+        let name = soft(tr("Fästa", "Pinned")).font(cosmic::font::semibold());
+        list = list.push(row![colored(Icon::Pin, 14, soft_ink), name].spacing(8).align_y(Alignment::Center).padding([10, 4, 2, 10]));
+        list = pinned.fold(list, |l, m| l.push(conversation(a, m, look)));
+    }
     let shown = a.talks.min(a.metas.len());
-    for (folder, metas) in by_folder(&a.metas[..shown]) {
+    let recent: Vec<&Meta> = a.metas[..shown].iter().filter(|m| !m.pinned).collect();
+    for (folder, metas) in by_folder(&recent) {
         let new = press(container(icon(Icon::Plus, 14)).center(Length::Fill), QUIET, Message::New(Some(folder.into())))
             .padding(0)
             .width(24)
@@ -112,7 +121,7 @@ fn conversations(a: &App) -> El<'_> {
             .padding([10, 4, 2, 10]),
         );
         for m in metas {
-            list = list.push(conversation(a, m));
+            list = list.push(conversation(a, m, look));
         }
     }
     if shown < a.metas.len() {
@@ -121,7 +130,13 @@ fn conversations(a: &App) -> El<'_> {
     }
     let foot = column![line(Icon::Sliders, tr("Inställningar", "Settings"), false, Message::ShowSettings(Some(Tab::Accounts)))].padding([6, 10, 10, 10]);
     column![
-        container(line(Icon::Plus, tr("Nytt samtal", "New conversation"), a.agents.page.is_none() && a.now.session.is_empty() && a.now.session.meta.agent.is_none(), Message::New(None))).padding([0, 10, 4, 10]),
+        row![
+            line(Icon::Plus, tr("Nytt samtal", "New conversation"), a.agents.page.is_none() && a.now.session.is_empty() && a.now.session.meta.agent.is_none(), Message::New(None)),
+            sign(Icon::Search, tr("Sök i alla samtal (Ctrl F)", "Search all conversations (Ctrl F)"), QUIET, Message::Find(crate::find::Message::Open(true))),
+        ]
+        .spacing(2)
+        .align_y(Alignment::Center)
+        .padding([0, 10, 4, 10]),
         scrollable(list).height(Length::Fill).width(Length::Fill),
         foot,
     ]
@@ -129,7 +144,7 @@ fn conversations(a: &App) -> El<'_> {
     .into()
 }
 
-fn conversation<'a>(a: &'a App, m: &'a Meta) -> El<'a> {
+fn conversation<'a>(a: &'a App, m: &'a Meta, look: u64) -> El<'a> {
     if a.deleting.as_deref() == Some(&m.id) {
         return container(
             row![
@@ -144,27 +159,51 @@ fn conversation<'a>(a: &'a App, m: &'a Meta) -> El<'a> {
         .into();
     }
     let here = a.agents.page.is_none() && a.now.id() == m.id;
+    if let (true, Some(name)) = (here, &a.renaming) {
+        let field = text_input::text_input("", name.as_str()).on_input(Message::Rename).on_submit(|_| Message::Renamed).id(app::name_id()).width(Length::Fill);
+        return container(field).padding([2, 0]).into();
+    }
     let live = if a.now.id() == m.id { Some(&a.now) } else { a.others.get(&m.id) };
-    let mut inside = row![one(text::body(m.title.as_str())).width(Length::Fill)].spacing(8).align_y(Alignment::Center);
-    inside = match live {
-        Some(l) if !l.session.transcript.asks.is_empty() => inside.push(dot(8.0, warn)),
-        Some(l) if l.busy() => inside.push(dot(8.0, accent)),
-        Some(l) if l.unseen => inside.push(dot(8.0, good)),
-        _ if here => inside,
-        _ => inside.push(soft(session::ago(m.updated))),
+    // Which of the colours the dot has.
+    const DOTS: [Paint; 3] = [warn, accent, good];
+    let (color, ago) = match live {
+        Some(l) if !l.session.transcript.asks.is_empty() => (Some(0), None),
+        Some(l) if l.busy() => (Some(1), None),
+        Some(l) if l.unseen => (Some(2), None),
+        _ if here => (None, None),
+        _ => (None, Some(session::ago(m.updated))),
     };
-    let open = button::custom(inside)
-        .class(class(if here { CHOSEN } else { QUIET }))
-        .padding([7, 10])
-        .width(Length::Fill)
-        .on_press(Message::Open(m.id.clone()));
+    let key = (&m.id, &m.title, here, color, ago.clone(), look);
+    let open = kept(key, move || {
+        let inside = row![one(text::body(m.title.clone())).width(Length::Fill)].spacing(8).align_y(Alignment::Center);
+        let inside = inside.push_maybe(color.map(|c: usize| dot(8.0, DOTS[c]))).push_maybe(ago.map(soft));
+        button::custom(inside)
+            .class(class(if here { CHOSEN } else { QUIET }))
+            .padding([7, 10])
+            .width(Length::Fill)
+            .on_press(Message::Open(m.id.clone()))
+            .into()
+    });
     if here {
-        row![open, sign(Icon::Trash, tr("Ta bort samtalet", "Delete the conversation"), QUIET, Message::Delete(Some(m.id.clone())))]
+        let mut more = popover(sign(Icon::Dots, tr("Mer", "More"), QUIET, Message::Menu(Some(Menu::Talk)))).position(popover::Position::Bottom).on_close(Message::Menu(None));
+        if a.menu == Some(Menu::Talk) {
+            more = more.popup(menu(
+                vec![
+                    choice(Some(Icon::Pencil), tr("Byt namn", "Rename"), "", false, Message::Rename(m.title.clone())),
+                    choice(Some(Icon::Pin), if m.pinned { tr("Lossa", "Unpin") } else { tr("Fäst överst", "Pin at the top") }, "", false, Message::Pin),
+                    choice(Some(Icon::Copy), tr("Kopiera som Markdown", "Copy as Markdown"), "", false, Message::CopyAll),
+                    choice(Some(Icon::Out), tr("Spara som fil…", "Save as a file…"), "", false, Message::Export),
+                    choice(Some(Icon::Trash), tr("Ta bort", "Delete"), "", false, Message::Delete(Some(m.id.clone()))),
+                ],
+                240.0,
+            ));
+        }
+        row![open, more]
             .spacing(2)
             .align_y(Alignment::Center)
             .into()
     } else {
-        open.into()
+        open
     }
 }
 
@@ -204,10 +243,11 @@ fn panel(a: &App) -> El<'_> {
         for f in files.iter().take(MOST_FILES) {
             let path = Path::new(&f.path);
             let shown = path.strip_prefix(&a.now.session.meta.cwd).map_or_else(|_| paths::short(path), |p| p.display().to_string());
+            let look = press(one_end(text::body(shown)), QUIET, Message::Repo(crate::repo::Message::File(f.path.clone()))).padding([3, 6]).width(Length::Fill);
             let undo = (!a.now.busy()).then(|| Message::PutBack(f.path.clone()));
             list = list.push(
                 row![
-                    tip(one_end(text::body(shown)).width(Length::Fill), f.path.clone()),
+                    tip(look, f.path.clone()),
                     painted(text::caption(format!("+{}", f.plus)), in_good),
                     painted(text::caption(format!("−{}", f.minus)), in_bad),
                     sign(Icon::Undo, tr("Återställ filen", "Put the file back"), QUIET, undo),
@@ -241,7 +281,7 @@ mod tests {
             m
         };
         let metas = [meta("/a", "1"), meta("/b", "2"), meta("/a", "3")];
-        let all = by_folder(&metas);
+        let all = by_folder(&metas.iter().collect::<Vec<_>>());
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].0, Path::new("/a"));
         assert_eq!(all[0].1.iter().map(|m| m.title.as_str()).collect::<Vec<_>>(), ["1", "3"]);

@@ -289,7 +289,7 @@ impl Hears<'_> {
             tool,
             detail,
             diff: change.map(|(before, after)| {
-                crate::tools::diff(&crate::event::Change { path: String::new(), before: Some(before), after })
+                crate::tools::diff(&crate::event::Change { path: String::new(), before: Some(before), after, gone: false })
             }),
             always: suggested.map(|s| meant(s)),
             rule: None,
@@ -362,7 +362,7 @@ fn patch(result: &Value) -> Option<String> {
     if out.is_empty() {
         // A new file has no patch.
         let content = result["content"].as_str().filter(|_| result["type"] == "create")?;
-        return Some(crate::tools::diff(&crate::event::Change { path: String::new(), before: None, after: content.into() }));
+        return Some(crate::tools::diff(&crate::event::Change { path: String::new(), before: None, after: content.into(), gone: false }));
     }
     Some(out)
 }

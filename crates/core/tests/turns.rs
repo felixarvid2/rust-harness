@@ -264,3 +264,96 @@ async fn a_provider_out_of_order() {
     let e = &s.transcript.entries;
     assert!(e.iter().any(|e| matches!(e, Entry::Error(t) if t.contains("404"))), "{e:?}");
 }
+
+fn sh(at: &Path, command: &str) {
+    let ok = Command::new("bash").args(["-ec", command]).current_dir(at).status().unwrap().success();
+    assert!(ok, "{command}");
+}
+
+const REPO: &str = "git init -q -b main; git config user.name x; git config user.email x@example.com; echo ett > a; git add a; git commit -qm a";
+
+#[tokio::test]
+async fn what_is_written_meanwhile_is_heard() {
+    home();
+    let fake = fake();
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(dir.path(), Mode::Auto);
+    let t = talk();
+    let p = s.ask("run: sleep 0.5".into(), vec![], Some(fake.source(Wire::Anthropic)), &Config::default()).unwrap();
+    t.0.send(Do::Prompt(Box::new(p)));
+    let mut rx = t.1.lock().await;
+    let mut heard = None;
+    loop {
+        let e = tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.expect("in time").unwrap();
+        s.apply(&e).unwrap();
+        match e {
+            Event::ToolStart(_) => {
+                t.0.send(Do::Steer(Some("fel".into())));
+                t.0.send(Do::Steer(Some("say: också det här".into())));
+            }
+            Event::Heard(text) => heard = Some(text),
+            Event::Done => break,
+            _ => {}
+        }
+    }
+    assert_eq!(heard.as_deref(), Some("say: också det här"));
+    let last = fake.requests().pop().unwrap()["body"]["messages"].as_array().unwrap().last().unwrap().clone();
+    let kinds: Vec<&str> = last["content"].as_array().unwrap().iter().map(|c| c["type"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["tool_result", "text"]);
+    let users = s.transcript.entries.iter().filter(|e| matches!(e, Entry::User { .. })).count();
+    assert_eq!(users, 2);
+    // Back to what was said in the middle: the call before it still has its answer.
+    let at = s.transcript.entries.iter().rposition(|e| matches!(e, Entry::User { .. })).unwrap();
+    s.back(at, true).unwrap();
+    drop(rx);
+    turn(&mut s, &t, "hej", fake.source(Wire::Anthropic), event::Choice::Deny).await;
+    let text = fake.requests().pop().unwrap()["body"]["messages"].to_string();
+    assert!(text.contains("tool_result") && !text.contains("också"), "{text}");
+}
+
+#[tokio::test]
+async fn what_a_command_does_can_be_undone() {
+    home();
+    let fake = fake();
+    let dir = tempfile::tempdir().unwrap();
+    sh(dir.path(), REPO);
+    let at = dir.path().canonicalize().unwrap();
+    let mut s = session(&at, Mode::Auto);
+    let t = talk();
+    turn(&mut s, &t, "write: b", fake.source(Wire::Chat), event::Choice::Deny).await;
+    turn(&mut s, &t, "run: echo två >> a; echo mer >> b; echo ny > c", fake.source(Wire::Chat), event::Choice::Deny).await;
+    let files: Vec<String> = s.changed_files().iter().map(|f| f.path.rsplit('/').next().unwrap().to_string()).collect();
+    assert_eq!(files, ["b", "a", "c"]);
+    let read = |n: &str| std::fs::read_to_string(at.join(n)).ok();
+    let second = s.transcript.entries.iter().rposition(|e| matches!(e, Entry::User { .. })).unwrap();
+    assert_eq!(s.back(second, true).unwrap(), Vec::<String>::new());
+    assert_eq!((read("a").as_deref(), read("b").as_deref(), read("c")), (Some("ett\n"), Some("rad ett\nrad två\nrad tre\n"), None));
+    assert_eq!(s.back(0, true).unwrap(), Vec::<String>::new());
+    assert_eq!(read("b"), None);
+}
+
+#[tokio::test]
+async fn a_working_copy_of_its_own() {
+    home();
+    let dir = tempfile::tempdir().unwrap();
+    sh(dir.path(), REPO);
+    let at = dir.path().canonicalize().unwrap();
+    use loriner_core::git;
+    let copy = git::copy(&at).await.unwrap();
+    assert!(git::is_copy(&copy) && copy.join("a").exists());
+    std::fs::write(copy.join("a"), "två\n").unwrap();
+    let s = git::state(&copy).await.unwrap();
+    assert_eq!((s.files.len(), s.copy.as_ref().unwrap().home.as_path(), s.copy.as_ref().unwrap().into.as_str()), (1, at.as_path(), "main"));
+    assert!(git::bring_home(&s).await.is_err() && git::drop_copy(&s).await.is_err());
+    git::commit(&s.top, &["a".into()], "två").await.unwrap();
+    // The original has changed in the same place meanwhile.
+    sh(&at, "echo tre > a; git commit -qam tre");
+    let s = git::state(&copy).await.unwrap();
+    assert_eq!(s.copy.as_ref().unwrap().ahead, 1);
+    git::bring_home(&s).await.unwrap_err();
+    assert!(git::state(&at).await.unwrap().files.is_empty() && copy.exists());
+    sh(&at, "git reset -q --hard HEAD~1");
+    git::bring_home(&git::state(&copy).await.unwrap()).await.unwrap();
+    assert_eq!(std::fs::read_to_string(at.join("a")).unwrap(), "två\n");
+    assert!(!copy.exists());
+}
