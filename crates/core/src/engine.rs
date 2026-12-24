@@ -166,21 +166,24 @@ impl Out {
 
     /// What the user has written meanwhile. The agent has it from here on.
     pub async fn heard(&self) -> Option<String> {
-        let text = self.turn.said.lock().unwrap().take()?;
+        self.turn.said.lock().unwrap().as_ref()?;
+        // More may be said, or taken back, while this is looked at.
         self.changed().await;
+        let text = self.said()?;
         self.send(Event::Heard(text.clone()));
         Some(text)
     }
 
-    /// Wait for the user to write something meanwhile. It is for the caller to
-    /// tell that it was heard.
-    pub async fn spoken(&self) -> String {
-        loop {
-            if let Some(text) = self.turn.said.lock().unwrap().take() {
-                return text;
-            }
+    /// Wait for the user to write something meanwhile. What it is has `said`, and
+    /// it is for the caller to tell that it was heard.
+    pub async fn spoken(&self) {
+        while self.turn.said.lock().unwrap().is_none() {
             self.turn.speaks.notified().await;
         }
+    }
+
+    pub fn said(&self) -> Option<String> {
+        self.turn.said.lock().unwrap().take()
     }
 
     pub fn send(&self, e: Event) {

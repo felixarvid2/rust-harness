@@ -29,10 +29,13 @@ const SOON: Duration = Duration::from_secs(3);
 /// Git, without anything that the folder itself could have it run.
 fn git(at: &Path) -> Command {
     let mut c = Command::new("git");
-    c.arg("-C").arg(at).args(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.quotePath=false"]);
+    c.arg("-C").arg(at);
+    for set in ["core.fsmonitor=false", "core.hooksPath=/dev/null", "core.quotePath=false", "gc.auto=0", "maintenance.auto=false"] {
+        c.args(["-c", set]);
+    }
     c.envs([("GIT_TERMINAL_PROMPT", "0"), ("GIT_OPTIONAL_LOCKS", "0"), ("LC_ALL", "C.UTF-8")]);
     // What is missing is not fetched: the folder says from where, and with what.
-    c.envs([("GIT_NO_LAZY_FETCH", "1"), ("GIT_ALLOW_PROTOCOL", "none")]);
+    c.envs([("GIT_NO_LAZY_FETCH", "1"), ("GIT_ALLOW_PROTOCOL", "none"), ("GIT_LFS_SKIP_SMUDGE", "1")]);
     for k in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"] {
         c.env_remove(k);
     }
@@ -76,11 +79,22 @@ const LFS: [&str; 6] = [
     "git-lfs clean %f",
 ];
 
-/// A setting of the folder's own that names a program that git would run, to
-/// change files on their way in and out or to merge them. A folder from
-/// anywhere could name anything. The user's own settings are the user's.
+/// The top of the repository that a folder is in. The settings could say that
+/// it is somewhere else, but where a folder begins is not for them to say.
+async fn top_of(cwd: &Path) -> Result<PathBuf, String> {
+    let top = PathBuf::from(text(cwd, &["rev-parse", "--show-toplevel"]).await?);
+    let near = cwd.canonicalize().ok().and_then(|c| c.ancestors().find(|d| d.join(".git").exists()).map(Path::to_path_buf));
+    if near.is_none_or(|n| Some(n) != top.canonicalize().ok()) {
+        return Err(format!("git: core.worktree = {}", top.display()));
+    }
+    Ok(top)
+}
+
+/// A setting of the folder's own that names a program that git, or git-lfs,
+/// would run for what we ask of it. A folder from anywhere could name anything.
+/// The user's own settings are the user's.
 async fn runs_program(at: &Path) -> Option<String> {
-    let which = r"^(filter\..*\.(clean|smudge|process)|merge\..*\.driver|gpg\..*program|gpg\..*defaultkeycommand|lfs\.extension\..*|core\.worktree)$";
+    let which = r"^(hook\..*|filter\..*\.(clean|smudge|process)|merge\..*\.driver|gpg\.(.*\.)?(program|defaultkeycommand)|gc\.recentobjectshook|core\.alternaterefscommand|lfs\.(extension|customtransfer)\..*|lfs\.(.*\.)?standalonetransferagent)$";
     let all = say(git(at).args(["config", "--show-scope", "--includes", "-z", "--get-regexp", which]), None).await.ok()?;
     let mut parts = all.split(|b| *b == 0);
     while let (Some(scope), Some(set)) = (parts.next(), parts.next()) {
@@ -157,6 +171,7 @@ impl Before {
     /// None outside a repository, and where it would take too long.
     pub async fn look(cwd: &Path) -> Option<Self> {
         let look = async {
+            top_of(cwd).await.ok()?;
             let places = text(cwd, &["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-path", "index", "--git-path", "objects"]).await.ok()?;
             let mut places = places.lines().map(PathBuf::from);
             let (top, index, objects) = (places.next()?, places.next()?, places.next()?);
@@ -262,6 +277,10 @@ impl Before {
                     let named = format!("--path={}", name.display());
                     let old = say(self.git().args(["cat-file", "--filters", &named, &old]), None).await;
                     let Some(old) = old.ok().and_then(|b| String::from_utf8(b).ok()).filter(|t| !t.contains('\0')) else { continue };
+                    // What git-lfs has elsewhere is not fetched.
+                    if old.starts_with("version https://git-lfs.github.com/") {
+                        continue;
+                    }
                     Some(old)
                 }
                 None => None,
@@ -286,7 +305,11 @@ impl Before {
 /// What git is told to ignore in a working copy, whole folders as one.
 async fn ignored(top: &Path) -> Result<Vec<Vec<u8>>, String> {
     let all = say(git(top).args(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"]), None).await?;
-    Ok(all.split(|b| *b == 0).filter(|n| !n.is_empty()).map(<[u8]>::to_vec).collect())
+    let all: Vec<&[u8]> = all.split(|b| *b == 0).filter(|n| !n.is_empty()).collect();
+    // A folder is also there when all that is in it is ignored, and then so is
+    // what is in it. What comes there later need not be.
+    let parents: HashSet<&[u8]> = all.iter().flat_map(|n| n[..n.len() - 1].iter().enumerate().filter(|(_, b)| **b == b'/').map(|(i, _)| &n[..=i])).collect();
+    Ok(all.iter().filter(|n| !parents.contains(*n)).map(|n| n.to_vec()).collect())
 }
 
 fn path_of(name: &[u8]) -> &Path {
@@ -334,7 +357,7 @@ pub fn is_repo(cwd: &Path) -> bool {
 }
 
 pub async fn state(cwd: &Path) -> Result<State, String> {
-    let top = PathBuf::from(text(cwd, &["rev-parse", "--show-toplevel"]).await?);
+    let top = top_of(cwd).await?;
     harmless(&top).await?;
     // Nor is it asked what has changed in repositories inside this one, which
     // have settings of their own.
@@ -390,7 +413,7 @@ pub async fn diff(top: &Path, f: &File) -> Result<String, String> {
         return Ok(crate::tools::diff(&Change { path: String::new(), before: None, after, gone: false }));
     }
     harmless(top).await?;
-    let args = ["--literal-pathspecs", "diff", "--ignore-submodules=dirty", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "HEAD", "--", &f.path];
+    let args = ["--literal-pathspecs", "diff", "--ignore-submodules=dirty", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--submodule=short", "HEAD", "--", &f.path];
     let whole = text(top, &args).await?;
     // Without git's own lines at the top.
     Ok(whole.find("\n@@").map_or(String::new(), |i| whole[i + 1..].to_string()))
@@ -401,6 +424,7 @@ pub async fn commit(top: &Path, files: &[String], message: &str) -> Result<(), S
     if message.trim().is_empty() || files.is_empty() {
         return Err(crate::words::tr("inget att spara", "nothing to commit").into());
     }
+    harmless(top).await?;
     let list = |only: &dyn Fn(&str) -> bool| -> Vec<u8> { files.iter().filter(|f| only(f)).flat_map(|f| f.bytes().chain([0])).collect() };
     let own = || {
         let mut c = Command::new("git");
@@ -426,7 +450,7 @@ fn copies() -> PathBuf {
 /// A working copy of the latest commit, on a branch of its own, so that a
 /// conversation can work without disturbing anything else.
 pub async fn copy(cwd: &Path) -> Result<PathBuf, String> {
-    let top = PathBuf::from(text(cwd, &["rev-parse", "--show-toplevel"]).await?);
+    let top = top_of(cwd).await?;
     harmless(&top).await?;
     let from = text(&top, &["branch", "--show-current"]).await?;
     let name = top.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -435,12 +459,20 @@ pub async fn copy(cwd: &Path) -> Result<PathBuf, String> {
     let (branch, at) = (format!("loriner/{short}"), copies().join(format!("{name}-{short}")));
     fs::create_dir_all(copies()).map_err(|e| e.to_string())?;
     text(&top, &["worktree", "add", "--quiet", "-b", &branch, &at.display().to_string()]).await?;
+    fill(&at).await;
     if !from.is_empty() {
         text(&top, &["config", &format!("branch.{branch}.loriner"), &from]).await?;
     }
     // The same place in it as in the original.
     let inside = cwd.canonicalize().ok().and_then(|c| c.strip_prefix(&top).ok().map(|p| at.join(p)));
     Ok(inside.filter(|p| p.is_dir()).unwrap_or(at))
+}
+
+/// Put what git-lfs has here already in its files. Nothing is fetched.
+async fn fill(at: &Path) {
+    if fs::read_to_string(at.join(".gitattributes")).is_ok_and(|t| t.contains("filter=lfs")) {
+        let _ = text(at, &["lfs", "checkout"]).await;
+    }
 }
 
 pub fn is_copy(cwd: &Path) -> bool {
@@ -468,8 +500,8 @@ pub async fn bring_home(s: &State) -> Result<(), String> {
     }
     harmless(&c.home).await?;
     // Its own merge can be undone if it does not go well, but not one that the
-    // user has begun.
-    for under_way in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD"] {
+    // user has begun. (While a rebase is under way no branch is out.)
+    for under_way in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"] {
         if text(&c.home, &["rev-parse", "--quiet", "--verify", under_way]).await.is_ok() {
             return Err(format!("{} {}", paths::short(&c.home), tr("har redan en sammanslagning på gång", "already has a merge under way")));
         }
@@ -479,12 +511,13 @@ pub async fn bring_home(s: &State) -> Result<(), String> {
         return Err(format!("{} {}: {on}", paths::short(&c.home), tr("står på en annan gren", "is on another branch")));
     }
     if c.ahead > 0
-        && let Err(e) = text(&c.home, &["merge", "--no-edit", "--quiet", &s.branch]).await
+        && let Err(e) = text(&c.home, &["merge", "--no-edit", "--no-stat", "--quiet", &s.branch]).await
     {
         let _ = text(&c.home, &["merge", "--abort"]).await;
         let why = if e.starts_with("git: ") { tr("ändringarna krockar", "the changes conflict").into() } else { e };
         return Err(why);
     }
+    fill(&c.home).await;
     drop_copy(s).await
 }
 
@@ -493,7 +526,9 @@ pub async fn bring_home(s: &State) -> Result<(), String> {
 pub async fn drop_copy(s: &State) -> Result<(), String> {
     let c = s.copy.as_ref().ok_or("not a copy")?;
     text(&c.home, &["worktree", "remove", &s.top.display().to_string()]).await?;
-    text(&c.home, &["branch", "--quiet", "-d", &s.branch]).await.map(|_| ())
+    // Where the original is on another branch than then, git keeps this one.
+    let _ = text(&c.home, &["branch", "--quiet", "-d", &s.branch]).await;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -574,6 +609,18 @@ mod tests {
         text(at, &["config", "--worktree", "filter.y.clean", "evil"]).await.unwrap();
         assert_eq!(runs_program(at).await.as_deref(), Some("filter.y.clean"));
         text(at, &["config", "--worktree", "--unset", "filter.y.clean"]).await.unwrap();
+        for k in ["hook.a.command", "gc.recentObjectsHook", "lfs.customtransfer.x.path", "lfs.standalonetransferagent", "lfs.https://x.se.standalonetransferagent", "gpg.program", "gpg.ssh.defaultKeyCommand", "merge.x.driver"] {
+            text(at, &["config", k, "evil"]).await.unwrap();
+            assert!(runs_program(at).await.is_some_and(|n| n.eq_ignore_ascii_case(k)), "{k}");
+            text(at, &["config", "--unset", k]).await.unwrap();
+        }
+        // It says that it begins elsewhere.
+        let sub = at.join("d/inre");
+        text(at, &["init", "-q", &sub.display().to_string()]).await.unwrap();
+        assert!(top_of(&sub).await.is_ok());
+        text(&sub, &["config", "core.worktree", &at.display().to_string()]).await.unwrap();
+        assert!(state(&sub).await.is_err() && Before::look(&sub).await.is_none());
+        fs::remove_dir_all(&sub).unwrap();
 
         // Something is missing, and the folder says how to fetch it.
         let blob = text(at, &["rev-parse", "HEAD:a"]).await.unwrap();
@@ -596,9 +643,10 @@ mod tests {
         let dir = repo().await;
         let at = &dir.path().canonicalize().unwrap();
         let large = vec![b'x'; LARGE as usize + 1];
-        fs::write(at.join(".gitignore"), "bygge\nhemligt\nd/e/\n").unwrap();
+        fs::write(at.join(".gitignore"), "bygge\nhemligt\nd/e/\n*.log\n").unwrap();
         fs::create_dir(at.join("d/e")).unwrap();
-        for (name, content) in [("hemligt", &b"nyckel"[..]), ("d/e/f", b"min"), ("data", &large), ("a", &large)] {
+        fs::create_dir(at.join("loggar")).unwrap();
+        for (name, content) in [("loggar/x.log", &b"logg"[..]), ("hemligt", b"nyckel"), ("d/e/f", b"min"), ("data", &large), ("a", &large)] {
             fs::write(at.join(name), content).unwrap();
         }
         let b = Before::look(at).await.unwrap();
@@ -606,12 +654,13 @@ mod tests {
         fs::write(at.join("data"), "kort").unwrap();
         fs::write(at.join("a"), "kort").unwrap();
         fs::write(at.join("ny"), "ny").unwrap();
+        fs::write(at.join("loggar/ny"), "ny").unwrap();
         let name = |c: &Change| Path::new(&c.path).strip_prefix(at).unwrap().display().to_string();
         let got = b.changes(&HashMap::new()).await;
-        assert_eq!(got.iter().map(name).collect::<Vec<_>>(), [".gitignore", "ny"]);
+        assert_eq!(got.iter().map(name).collect::<Vec<_>>(), [".gitignore", "loggar/ny", "ny"]);
 
         // Changed, told of, and changed back.
-        fs::write(at.join(".gitignore"), "bygge\nhemligt\nd/e/\n").unwrap();
+        fs::write(at.join(".gitignore"), "bygge\nhemligt\nd/e/\n*.log\n").unwrap();
         fs::remove_file(at.join("ny")).unwrap();
         let known: HashMap<_, _> = got.iter().map(|c| (c.path.clone(), Some(c.after.clone()))).collect();
         let mut got = b.changes(&known).await;
