@@ -3,7 +3,8 @@
 //! and working copies of their own for conversations.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
+    io::Read,
     ffi::OsStr,
     fs,
     os::unix::fs::DirBuilderExt,
@@ -30,6 +31,8 @@ fn git(at: &Path) -> Command {
     let mut c = Command::new("git");
     c.arg("-C").arg(at).args(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.quotePath=false"]);
     c.envs([("GIT_TERMINAL_PROMPT", "0"), ("GIT_OPTIONAL_LOCKS", "0"), ("LC_ALL", "C.UTF-8")]);
+    // What is missing is not fetched: the folder says from where, and with what.
+    c.envs([("GIT_NO_LAZY_FETCH", "1"), ("GIT_ALLOW_PROTOCOL", "none")]);
     for k in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"] {
         c.env_remove(k);
     }
@@ -63,12 +66,42 @@ async fn text(at: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out).trim_end().to_string())
 }
 
-/// The settings of the folder itself name programs that change its files on
-/// their way in and out. A folder from anywhere could name anything.
-async fn runs_programs(at: &Path) -> bool {
-    match text(at, &["config", "--local", "--includes", "--get-regexp", r"^(filter\..*\.(clean|smudge|process)|lfs\.extension\..*|core\.worktree)$"]).await {
-        Ok(t) => t.lines().any(|l| !l.split_once(' ').is_some_and(|(_, v)| v.starts_with("git-lfs "))),
-        Err(_) => false,
+/// What git-lfs writes in the settings of a folder.
+const LFS: [&str; 6] = [
+    "git-lfs clean -- %f",
+    "git-lfs smudge -- %f",
+    "git-lfs filter-process",
+    "git-lfs smudge --skip -- %f",
+    "git-lfs filter-process --skip",
+    "git-lfs clean %f",
+];
+
+/// A setting of the folder's own that names a program that git would run, to
+/// change files on their way in and out or to merge them. A folder from
+/// anywhere could name anything. The user's own settings are the user's.
+async fn runs_program(at: &Path) -> Option<String> {
+    let which = r"^(filter\..*\.(clean|smudge|process)|merge\..*\.driver|gpg\..*program|gpg\..*defaultkeycommand|lfs\.extension\..*|core\.worktree)$";
+    let all = say(git(at).args(["config", "--show-scope", "--includes", "-z", "--get-regexp", which]), None).await.ok()?;
+    let mut parts = all.split(|b| *b == 0);
+    while let (Some(scope), Some(set)) = (parts.next(), parts.next()) {
+        let set = String::from_utf8_lossy(set);
+        let (name, value) = set.split_once('\n').unwrap_or((&set, ""));
+        if [&b"local"[..], b"worktree"].contains(&scope) && !(name.starts_with("filter.") && LFS.contains(&value)) {
+            return Some(name.into());
+        }
+    }
+    None
+}
+
+/// For what the user has asked for: why it is not done.
+async fn harmless(at: &Path) -> Result<(), String> {
+    match runs_program(at).await {
+        Some(name) => Err(format!(
+            "{} {name}. {}",
+            crate::words::tr("Mappens egna git-inställningar har ett program som git skulle köra:", "The folder's own git settings have a program that git would run:"),
+            crate::words::tr("Använd git i en terminal om du litar på det.", "Use git in a terminal if you trust it."),
+        )),
+        None => Ok(()),
     }
 }
 
@@ -115,6 +148,9 @@ pub struct Before {
     objects: PathBuf,
     own: Own,
     tree: String,
+    /// What is not in the tree although it is there: what git is told to ignore,
+    /// folders with a slash at the end, and what is too large.
+    left: HashSet<Vec<u8>>,
 }
 
 impl Before {
@@ -125,15 +161,18 @@ impl Before {
             let mut places = places.lines().map(PathBuf::from);
             let (top, index, objects) = (places.next()?, places.next()?, places.next()?);
             // Everything the user has is too much to look through.
-            if top == paths::home() || runs_programs(&top).await {
+            if top == paths::home() || runs_program(&top).await.is_some() {
                 return None;
             }
             let own = Own::new()?;
             if index.exists() {
                 fs::copy(&index, own.0.join("index")).ok()?;
             }
-            let mut b = Self { top, objects, own, tree: String::new() };
-            b.tree = b.now().await.ok()?;
+            let mut b = Self { top, objects, own, tree: String::new(), left: HashSet::new() };
+            let (now, ignored) = tokio::join!(b.now(), ignored(&b.top));
+            let (tree, mut left) = now.ok()?;
+            left.extend(ignored.ok()?);
+            (b.tree, b.left) = (tree, left);
             Some(b)
         };
         tokio::time::timeout(SOON, look).await.ok().flatten()
@@ -147,10 +186,17 @@ impl Before {
         c
     }
 
-    /// The files as they are, as one of git's trees.
-    async fn now(&self) -> Result<String, String> {
+    /// Whether we do not know what was in it.
+    fn unknown(&self, name: &Path) -> bool {
+        use std::os::unix::ffi::OsStrExt;
+        let name = name.as_os_str().as_bytes();
+        self.left.contains(name) || name.iter().enumerate().any(|(i, b)| *b == b'/' && self.left.contains(&name[..=i]))
+    }
+
+    /// The files as they are, as one of git's trees, and those that are too large.
+    async fn now(&self) -> Result<(String, HashSet<Vec<u8>>), String> {
         let changed = say(self.git().args(["ls-files", "-z", "--modified", "--others", "--exclude-standard"]), None).await?;
-        let mut list = Vec::new();
+        let (mut list, mut large) = (Vec::new(), HashSet::new());
         for name in changed.split(|b| *b == 0).filter(|n| !n.is_empty()) {
             let small = match fs::symlink_metadata(self.top.join(path_of(name))) {
                 Ok(m) => m.is_file() && m.len() <= LARGE,
@@ -159,22 +205,24 @@ impl Before {
             if small {
                 list.extend_from_slice(name);
                 list.push(0);
+            } else {
+                large.insert(name.to_vec());
             }
         }
         if !list.is_empty() {
             say(self.git().args(["update-index", "--add", "--remove", "-z", "--stdin"]), Some(list)).await?;
         }
         let tree = say(self.git().args(["write-tree"]), None).await?;
-        Ok(String::from_utf8_lossy(&tree).trim().to_string())
+        Ok((String::from_utf8_lossy(&tree).trim().to_string(), large))
     }
 
     /// The files of text that are not as they were. `known`: those already told
     /// of, and what was in them then.
     pub async fn changes(&self, known: &HashMap<String, Option<String>>) -> Vec<Change> {
         let find = async {
-            let tree = self.now().await.ok()?;
+            let (tree, _) = self.now().await.ok()?;
             if tree == self.tree {
-                return None;
+                return Some(Vec::new());
             }
             let raw = say(self.git().args(["diff-tree", "-r", "-z", "--no-renames", "--raw", &self.tree, &tree]), None).await.ok()?;
             let mut parts = raw.split(|b| *b == 0);
@@ -195,9 +243,11 @@ impl Before {
             return Vec::new();
         }
         let mut all = Vec::new();
+        let mut same: HashSet<&String> = known.keys().collect();
         for (name, was, is, old) in found {
             let path = self.top.join(&name);
             let shown = path.display().to_string();
+            same.remove(&shown);
             let after = if is { fs::read(&path).ok().and_then(|b| String::from_utf8(b).ok()) } else { None };
             if is && after.as_ref().is_none_or(|t| t.contains('\0')) {
                 continue;
@@ -205,6 +255,8 @@ impl Before {
             let before = match known.get(&shown) {
                 Some(last) if *last == after => continue,
                 Some(last) => last.clone(),
+                // Not for us to say that it is new, or how it was.
+                None if self.unknown(&name) => continue,
                 None if was => {
                     // As it lay on the disk, whatever git does with ends of lines.
                     let named = format!("--path={}", name.display());
@@ -216,8 +268,25 @@ impl Before {
             };
             all.push(Change { path: shown, before, gone: after.is_none(), after: after.unwrap_or_default() });
         }
+        // Changed, told of, and then changed back.
+        for path in same.into_iter().filter(|p| Path::new(p).starts_with(&self.top)) {
+            let after = match fs::read(path) {
+                Ok(b) => String::from_utf8(b).ok().map(Some),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(None),
+                Err(_) => None,
+            };
+            if let Some(after) = after.filter(|a| *a != known[path]) {
+                all.push(Change { path: path.clone(), before: known[path].clone(), gone: after.is_none(), after: after.unwrap_or_default() });
+            }
+        }
         all
     }
+}
+
+/// What git is told to ignore in a working copy, whole folders as one.
+async fn ignored(top: &Path) -> Result<Vec<Vec<u8>>, String> {
+    let all = say(git(top).args(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"]), None).await?;
+    Ok(all.split(|b| *b == 0).filter(|n| !n.is_empty()).map(<[u8]>::to_vec).collect())
 }
 
 fn path_of(name: &[u8]) -> &Path {
@@ -253,6 +322,8 @@ pub struct Copy {
     pub into: String,
     /// Commits that the original does not have.
     pub ahead: usize,
+    /// What git ignores in it. It goes when the copy goes.
+    pub ignored: Vec<String>,
 }
 
 /// The most that is shown of a file that git does not know yet.
@@ -264,10 +335,13 @@ pub fn is_repo(cwd: &Path) -> bool {
 
 pub async fn state(cwd: &Path) -> Result<State, String> {
     let top = PathBuf::from(text(cwd, &["rev-parse", "--show-toplevel"]).await?);
+    harmless(&top).await?;
+    // Nor is it asked what has changed in repositories inside this one, which
+    // have settings of their own.
     let (branch, list, numbers) = tokio::join!(
         async { text(&top, &["branch", "--show-current"]).await },
-        async { say(git(&top).args(["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"]), None).await },
-        async { say(git(&top).args(["diff", "--numstat", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", "HEAD"]), None).await },
+        async { say(git(&top).args(["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", "--ignore-submodules=dirty"]), None).await },
+        async { say(git(&top).args(["diff", "--numstat", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty", "HEAD"]), None).await },
     );
     // Before the first commit there is nothing to compare with.
     let numbers = numbers.unwrap_or_default();
@@ -284,7 +358,7 @@ pub async fn state(cwd: &Path) -> Result<State, String> {
     let files = list.split(|b| *b == 0).filter(|l| l.len() > 3).map(|l| {
         let path = String::from_utf8_lossy(&l[3..]).into_owned();
         let known = counted.get(&path).copied();
-        let lines = || fs::read(top.join(&path)).ok().filter(|b| b.len() < SHOWN && !b.contains(&0)).map_or(0, |b| b.split_inclusive(|c| *c == b'\n').count());
+        let lines = || new_text(&top.join(&path)).map_or(0, |t| t.lines().count());
         let (plus, minus) = known.unwrap_or_else(|| (lines(), 0));
         File { new: known.is_none(), plus, minus, path }
     });
@@ -294,15 +368,29 @@ pub async fn state(cwd: &Path) -> Result<State, String> {
     Ok(State { files, copy, branch, top })
 }
 
+/// What is in a file that git does not know, if it is text and not too long.
+/// Of a link it is where it leads.
+fn new_text(path: &Path) -> Option<String> {
+    let about = fs::symlink_metadata(path).ok()?;
+    if about.is_symlink() {
+        return Some(fs::read_link(path).ok()?.display().to_string());
+    }
+    if !about.is_file() || about.len() >= SHOWN as u64 {
+        return None;
+    }
+    let mut text = String::new();
+    fs::File::open(path).ok()?.take(SHOWN as u64).read_to_string(&mut text).ok()?;
+    (!text.contains('\0')).then_some(text)
+}
+
 /// One file's changes since the latest commit, as a unified diff.
 pub async fn diff(top: &Path, f: &File) -> Result<String, String> {
     if f.new {
-        let bytes = fs::read(top.join(&f.path)).map_err(|e| e.to_string())?;
-        let after = String::from_utf8(bytes).ok().filter(|t| t.len() < SHOWN && !t.contains('\0'));
-        let after = after.ok_or_else(|| crate::words::tr("går inte att visa som text", "cannot be shown as text"))?;
+        let after = new_text(&top.join(&f.path)).ok_or_else(|| crate::words::tr("går inte att visa som text", "cannot be shown as text"))?;
         return Ok(crate::tools::diff(&Change { path: String::new(), before: None, after, gone: false }));
     }
-    let args = ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "HEAD", "--", &f.path];
+    harmless(top).await?;
+    let args = ["--literal-pathspecs", "diff", "--ignore-submodules=dirty", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "HEAD", "--", &f.path];
     let whole = text(top, &args).await?;
     // Without git's own lines at the top.
     Ok(whole.find("\n@@").map_or(String::new(), |i| whole[i + 1..].to_string()))
@@ -313,7 +401,7 @@ pub async fn commit(top: &Path, files: &[String], message: &str) -> Result<(), S
     if message.trim().is_empty() || files.is_empty() {
         return Err(crate::words::tr("inget att spara", "nothing to commit").into());
     }
-    let list: Vec<u8> = files.iter().flat_map(|f| f.bytes().chain([0])).collect();
+    let list = |only: &dyn Fn(&str) -> bool| -> Vec<u8> { files.iter().filter(|f| only(f)).flat_map(|f| f.bytes().chain([0])).collect() };
     let own = || {
         let mut c = Command::new("git");
         c.arg("-C").arg(top).arg("--literal-pathspecs").env("GIT_TERMINAL_PROMPT", "0").env("GIT_EDITOR", "true");
@@ -321,8 +409,12 @@ pub async fn commit(top: &Path, files: &[String], message: &str) -> Result<(), S
         c
     };
     let from = ["--pathspec-from-file=-", "--pathspec-file-nul"];
-    say(own().args(["add", "--all"]).args(from), Some(list.clone())).await?;
-    say(own().args(["commit", "--quiet", "--only", "-m", message.trim()]).args(from), Some(list)).await.map(|_| ())
+    // Those that are gone may be unknown to git already, and need no adding.
+    let there = list(&|f| fs::symlink_metadata(top.join(f)).is_ok());
+    if !there.is_empty() {
+        say(own().args(["add", "--all"]).args(from), Some(there)).await?;
+    }
+    say(own().args(["commit", "--quiet", "--only", "-m", message.trim()]).args(from), Some(list(&|_| true))).await.map(|_| ())
 }
 
 // --- working copies --------------------------------------------------------------------
@@ -335,6 +427,7 @@ fn copies() -> PathBuf {
 /// conversation can work without disturbing anything else.
 pub async fn copy(cwd: &Path) -> Result<PathBuf, String> {
     let top = PathBuf::from(text(cwd, &["rev-parse", "--show-toplevel"]).await?);
+    harmless(&top).await?;
     let from = text(&top, &["branch", "--show-current"]).await?;
     let name = top.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -361,7 +454,8 @@ async fn came_from(top: &Path, branch: &str) -> Option<Copy> {
     let into = text(top, &["config", &format!("branch.{branch}.loriner")]).await.ok()?;
     let common = PathBuf::from(text(top, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).await.ok()?);
     let ahead = text(top, &["rev-list", "--count", &format!("{into}..{branch}")]).await.ok()?.parse().unwrap_or(0);
-    Some(Copy { home: common.parent()?.into(), into, ahead })
+    let ignored = ignored(top).await.ok()?.iter().map(|n| String::from_utf8_lossy(n).into_owned()).collect();
+    Some(Copy { home: common.parent()?.into(), into, ahead, ignored })
 }
 
 /// Bring the commits of a working copy home, and take the copy away. If the two
@@ -371,6 +465,14 @@ pub async fn bring_home(s: &State) -> Result<(), String> {
     let c = s.copy.as_ref().ok_or("not a copy")?;
     if !s.files.is_empty() {
         return Err(tr("spara ändringarna i en commit först", "commit the changes first").into());
+    }
+    harmless(&c.home).await?;
+    // Its own merge can be undone if it does not go well, but not one that the
+    // user has begun.
+    for under_way in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD"] {
+        if text(&c.home, &["rev-parse", "--quiet", "--verify", under_way]).await.is_ok() {
+            return Err(format!("{} {}", paths::short(&c.home), tr("har redan en sammanslagning på gång", "already has a merge under way")));
+        }
     }
     let on = text(&c.home, &["branch", "--show-current"]).await?;
     if on != c.into {
@@ -386,7 +488,8 @@ pub async fn bring_home(s: &State) -> Result<(), String> {
     drop_copy(s).await
 }
 
-/// Take a working copy away. Git says no if anything in it would be lost.
+/// Take a working copy away. Git says no if anything in it would be lost, but
+/// for what it ignores: that is in the `State`, for the user to be told of.
 pub async fn drop_copy(s: &State) -> Result<(), String> {
     let c = s.copy.as_ref().ok_or("not a copy")?;
     text(&c.home, &["worktree", "remove", &s.top.display().to_string()]).await?;
@@ -422,7 +525,7 @@ mod tests {
         let status = text(at, &["status", "--porcelain"]).await.unwrap();
         let b = Before::look(&at.join("d")).await.unwrap();
         assert_eq!(text(at, &["status", "--porcelain"]).await.unwrap(), status);
-        assert!(b.now().await.unwrap() == b.tree);
+        assert!(b.now().await.unwrap().0 == b.tree);
 
         fs::write(at.join("a"), "ETT\n").unwrap();
         fs::write(at.join("b"), "två igen\n").unwrap();
@@ -454,13 +557,102 @@ mod tests {
         let at = dir.path();
         assert!(Before::look(at).await.is_some());
         text(at, &["config", "filter.lfs.clean", "git-lfs clean -- %f"]).await.unwrap();
-        assert!(!runs_programs(at).await);
+        assert_eq!(runs_program(at).await, None);
         let trap = at.join("sprang");
         text(at, &["config", "filter.x.clean", &format!("touch {}; cat", trap.display())]).await.unwrap();
         fs::write(at.join(".gitattributes"), "* filter=x\n").unwrap();
         assert!(Before::look(at).await.is_none() && !trap.exists());
+        assert!(state(at).await.unwrap_err().contains("filter.x.clean"));
+        assert!(copy(at).await.is_err() && !trap.exists());
+        text(at, &["config", "--unset", "filter.x.clean"]).await.unwrap();
+        // More than git-lfs, and in the other file for settings.
+        text(at, &["config", "filter.lfs.clean", "git-lfs clean -- %f; evil"]).await.unwrap();
+        assert!(runs_program(at).await.is_some());
+        text(at, &["config", "--unset", "filter.lfs.clean"]).await.unwrap();
+        assert_eq!(runs_program(at).await, None);
+        text(at, &["config", "extensions.worktreeConfig", "true"]).await.unwrap();
+        text(at, &["config", "--worktree", "filter.y.clean", "evil"]).await.unwrap();
+        assert_eq!(runs_program(at).await.as_deref(), Some("filter.y.clean"));
+        text(at, &["config", "--worktree", "--unset", "filter.y.clean"]).await.unwrap();
+
+        // Something is missing, and the folder says how to fetch it.
+        let blob = text(at, &["rev-parse", "HEAD:a"]).await.unwrap();
+        fs::remove_file(at.join(".git/objects").join(&blob[..2]).join(&blob[2..])).unwrap();
+        let fetch = format!("touch {}; git-upload-pack", trap.display());
+        for (k, v) in [("extensions.partialClone", "origin"), ("remote.origin.promisor", "true"), ("remote.origin.url", "."), ("remote.origin.uploadpack", &fetch)] {
+            text(at, &["config", k, v]).await.unwrap();
+        }
+        fs::write(at.join("a"), "annat").unwrap();
+        let _ = (Before::look(at).await, state(at).await, diff(at, &File { path: "a".into(), plus: 0, minus: 0, new: false }).await);
+        assert!(!trap.exists());
         let bare = tempfile::tempdir().unwrap();
         assert!(Before::look(bare.path()).await.is_none());
+    }
+
+    /// To say of what was there that it is new would be to have it removed when
+    /// the user goes back.
+    #[tokio::test]
+    async fn what_was_there_is_not_new() {
+        let dir = repo().await;
+        let at = &dir.path().canonicalize().unwrap();
+        let large = vec![b'x'; LARGE as usize + 1];
+        fs::write(at.join(".gitignore"), "bygge\nhemligt\nd/e/\n").unwrap();
+        fs::create_dir(at.join("d/e")).unwrap();
+        for (name, content) in [("hemligt", &b"nyckel"[..]), ("d/e/f", b"min"), ("data", &large), ("a", &large)] {
+            fs::write(at.join(name), content).unwrap();
+        }
+        let b = Before::look(at).await.unwrap();
+        fs::write(at.join(".gitignore"), "").unwrap();
+        fs::write(at.join("data"), "kort").unwrap();
+        fs::write(at.join("a"), "kort").unwrap();
+        fs::write(at.join("ny"), "ny").unwrap();
+        let name = |c: &Change| Path::new(&c.path).strip_prefix(at).unwrap().display().to_string();
+        let got = b.changes(&HashMap::new()).await;
+        assert_eq!(got.iter().map(name).collect::<Vec<_>>(), [".gitignore", "ny"]);
+
+        // Changed, told of, and changed back.
+        fs::write(at.join(".gitignore"), "bygge\nhemligt\nd/e/\n").unwrap();
+        fs::remove_file(at.join("ny")).unwrap();
+        let known: HashMap<_, _> = got.iter().map(|c| (c.path.clone(), Some(c.after.clone()))).collect();
+        let mut got = b.changes(&known).await;
+        got.sort_by(|a, b| a.path.cmp(&b.path));
+        assert_eq!(got.iter().map(|c| (name(c), c.gone)).collect::<Vec<_>>(), [(".gitignore".into(), false), ("ny".into(), true)]);
+    }
+
+    #[tokio::test]
+    async fn home_with_a_copy() {
+        let dir = repo().await;
+        let home = &dir.path().canonicalize().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let at = &other.path().canonicalize().unwrap().join("copy");
+        text(home, &["worktree", "add", "-q", "-b", "loriner/x", &at.display().to_string()]).await.unwrap();
+        fs::write(at.join("a"), "kopians\n").unwrap();
+        commit(at, &["a".into()], "i kopian").await.unwrap();
+        let s = || State {
+            top: at.clone(),
+            branch: "loriner/x".into(),
+            files: vec![],
+            copy: Some(Copy { home: home.clone(), into: "main".into(), ahead: 1, ignored: vec![] }),
+        };
+        // The user is in the middle of a merge of their own.
+        text(home, &["checkout", "-qb", "annan"]).await.unwrap();
+        fs::write(home.join("b"), "annan\n").unwrap();
+        commit(home, &["b".into()], "annan").await.unwrap();
+        text(home, &["checkout", "-q", "main"]).await.unwrap();
+        text(home, &["merge", "-q", "--no-ff", "--no-commit", "annan"]).await.unwrap();
+        fs::write(home.join("b"), "löst\n").unwrap();
+        assert!(bring_home(&s()).await.is_err());
+        assert_eq!(fs::read_to_string(home.join("b")).unwrap(), "löst\n");
+        text(home, &["commit", "-qam", "klar"]).await.unwrap();
+
+        // It does not go together, and then it does.
+        fs::write(home.join("a"), "hemma\n").unwrap();
+        commit(home, &["a".into()], "hemma").await.unwrap();
+        assert!(bring_home(&s()).await.is_err() && at.exists());
+        assert_eq!(fs::read_to_string(home.join("a")).unwrap(), "hemma\n");
+        text(home, &["revert", "--no-edit", "HEAD"]).await.unwrap();
+        bring_home(&s()).await.unwrap();
+        assert_eq!((fs::read_to_string(home.join("a")).unwrap().as_str(), at.exists()), ("kopians\n", false));
     }
 
     #[tokio::test]
@@ -480,6 +672,16 @@ mod tests {
         assert_eq!(state(at).await.unwrap().files, [file("a", 1, 0, false)]);
         assert_eq!(text(at, &["log", "-1", "--format=%s", "--name-status"]).await.unwrap(), "två filer\n\nD\tb\nA\td/å *");
         assert!(commit(at, &["a".into()], " ").await.is_err());
+        // What git has been told of already.
+        text(at, &["rm", "-q", "d/å *"]).await.unwrap();
+        text(at, &["mv", "d/c", "e"]).await.unwrap();
+        std::os::unix::fs::symlink("/dev/zero", at.join("länk")).unwrap();
+        let s = state(at).await.unwrap();
+        let names: Vec<_> = s.files.iter().map(|f| f.path.clone()).collect();
+        assert_eq!(names, ["a", "d/c", "d/å *", "e", "länk"]);
+        assert!(diff(at, &s.files[4]).await.unwrap().contains("+/dev/zero"));
+        commit(at, &names, "resten").await.unwrap();
+        assert!(state(at).await.unwrap().files.is_empty());
         assert!(state(Path::new("/")).await.is_err());
     }
 }

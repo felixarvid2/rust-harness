@@ -155,6 +155,7 @@ impl Line {
                     let params = json!({"threadId": self.thread, "expectedTurnId": now, "input": [{"type": "text", "text": text}]});
                     // Where it is too late for that, it is sent as the next question.
                     if self.peer.ask_soon("turn/steer", params, Duration::from_secs(5)).await.is_ok() {
+                        out.changed().await;
                         out.send(Event::Heard(text));
                     }
                     continue;

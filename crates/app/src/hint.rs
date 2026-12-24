@@ -52,6 +52,9 @@ pub struct Hints {
     files: Arc<Vec<String>>,
     folder: Option<(PathBuf, Instant)>,
     ready: Vec<kit::Ready>,
+    /// The files are being looked up, and are waited for.
+    looking: bool,
+    waiting: bool,
 }
 
 impl Hints {
@@ -61,6 +64,7 @@ impl Hints {
 
     /// True: they were there.
     pub fn close(&mut self) -> bool {
+        self.waiting = false;
         !std::mem::take(&mut self.open).is_empty()
     }
 }
@@ -116,7 +120,9 @@ impl App {
                     let hint = |n: &str| Hint { text: format!("@{n}"), about: String::new(), icon: Icon::File };
                     h.open = files::likely(&h.files, letters, MOST).into_iter().map(hint).collect();
                 }
-                if !known || h.folder.as_ref().is_some_and(|(_, t)| t.elapsed() > FRESH) {
+                h.waiting = true;
+                if !known || !h.looking && h.folder.as_ref().is_some_and(|(_, t)| t.elapsed() > FRESH) {
+                    h.looking = true;
                     let cwd = cwd.clone();
                     if !known {
                         h.files = Arc::default();
@@ -138,7 +144,14 @@ impl App {
             Message::Files(folder, all) => {
                 if self.hints.folder.as_ref().is_some_and(|(f, _)| *f == folder) {
                     self.hints.files = all;
-                    return self.hint();
+                    self.hints.folder = Some((folder, Instant::now()));
+                    self.hints.looking = false;
+                    if self.hints.waiting {
+                        let at = self.hints.at;
+                        let task = self.hint();
+                        self.hints.at = at.min(self.hints.open.len().saturating_sub(1));
+                        return task;
+                    }
                 }
             }
             Message::Move(by) => {

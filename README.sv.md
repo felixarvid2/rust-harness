@@ -89,7 +89,7 @@ Kommandon körs som du, utan sandlåda. Läs vad som står i frågan innan du sv
 
 **Medan den arbetar** kan du skriva vidare. En agent med API-nyckel, och Codex, får det vid nästa steg; de andra när de är klara.
 
-**Gå tillbaka** med pilen bredvid en fråga. Den läggs där du skriver, så att du kan fråga på ett annat sätt. Filerna som har ändrats sedan dess kan också gå tillbaka, vem som än ändrade dem: det som agentens verktyg har skrivit alltid, och i ett git-projekt även det som dess kommandon har gjort. Inget går förlorat förrän du skickar något nytt. Grentecknet under ett svar gör ett nytt samtal därifrån.
+**Gå tillbaka** med pilen bredvid en fråga. Den läggs där du skriver, så att du kan fråga på ett annat sätt. Filerna som har ändrats sedan dess kan också gå tillbaka, vem som än ändrade dem: det som agentens verktyg har skrivit alltid, och i ett git-projekt även det som dess kommandon har gjort. Filer som git ignorerar, eller som är över 1 MB, är bara kända om agentens verktyg har skrivit dem. Inget går förlorat förrän du skickar något nytt. Grentecknet under ett svar gör ett nytt samtal därifrån.
 
 **`@`** hittar en fil i mappen. **`/`** hittar en sparad prompt: `/review`, `/init` eller dina egna, som `NAMN.md` i `.loriner/prompts` i projektet eller i `~/.config/loriner/prompts`. De i `.claude/commands` hittas också. `$ARGUMENTS` är det du skriver efter namnet.
 
@@ -97,7 +97,9 @@ Kommandon körs som du, utan sandlåda. Läs vad som står i frågan innan du sv
 
 **Ändringar** (grentecknet högst upp, i ett git-projekt) visar det som inte är sparat i en commit. Välj filerna, skriv vad de gör och spara.
 
-**En egen arbetskopia**, i mappmenyn för ett nytt samtal, låter det arbeta på en gren i en mapp bredvid din, så att flera kan ändra samma projekt samtidigt. *Ta hem och avsluta* slår ihop den med grenen du var på. Går de två inte ihop slås inget ihop, och du får veta det.
+**En egen arbetskopia**, i mappmenyn för ett nytt samtal, låter det arbeta på en gren i en mapp bredvid din, så att flera kan ändra samma projekt samtidigt. *Ta hem och avsluta* slår ihop den med grenen du var på. Går de två inte ihop slås inget ihop, och du får veta det. Samtalet fortsätter i din mapp. Det som git ignorerar i kopian försvinner med den, och räknas upp först.
+
+Ett projekt som har egna program i sina git-inställningar, andra än git-lfs, läses inte igenom: git skulle köra dem.
 
 Under prickarna bredvid ett samtal kan du byta namn på det, fästa det överst, kopiera det eller spara det som Markdown. Vad modellerna har läst, skrivit och kostat står under *Inställningar → Förbrukning*.
 

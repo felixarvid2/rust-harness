@@ -403,6 +403,7 @@ impl App {
             Some(id) => self.others.get_mut(id).ok_or("no such conversation")?,
             None => &mut self.now,
         };
+        self.repo.wait(&live.session.meta)?;
         let source = choose::source(&live.session.meta.choice, &self.config, &self.keys)?;
         live.ask(text, source, &self.config)
     }

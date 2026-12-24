@@ -21,7 +21,7 @@ use crate::{
     browser::{self, steps},
     event::{Change, Image, Kind, Step, StepStatus},
     mail,
-    permission::{Access, real},
+    permission::{Access, real, secret},
     search,
     wire::{Spec, UNREADABLE},
 };
@@ -554,7 +554,11 @@ fn grep(cwd: &Path, pattern: &str, path: &Path, glob: Option<&str>, ignore_case:
                 return WalkState::Continue;
             }
             let lines = if files { find.is_match(&bytes).then(Vec::new) } else { Some(matching(&find, &bytes)).filter(|l| !l.is_empty()) };
-            if let Some(lines) = lines {
+            if let Some(mut lines) = lines {
+                // A file that may not be read without asking.
+                if !files && secret(entry.path()) && entry.depth() > 0 {
+                    lines = vec!["(may hold keys or passwords, so its lines are not shown)".into()];
+                }
                 count.fetch_add(lines.len().max(1), Relaxed);
                 found.lock().unwrap().push((entry.into_path(), lines));
             }

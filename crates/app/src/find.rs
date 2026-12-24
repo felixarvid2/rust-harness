@@ -99,7 +99,7 @@ impl App {
                 {
                     self.now.show_at(entry);
                     let top = cosmic::iced::widget::operation::snap_to(crate::app::chat_id(), cosmic::iced::widget::scrollable::RelativeOffset::START);
-                    return Task::batch([task, top]);
+                    return task.chain(top);
                 }
                 return task;
             }

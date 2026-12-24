@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::paths;
+use crate::{paths, permission};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ready {
@@ -48,21 +48,49 @@ fn up(cwd: &Path) -> Vec<&Path> {
     }
 }
 
-/// The folders that skills are in, the nearest first.
-fn skill_folders(cwd: &Path) -> Vec<PathBuf> {
-    let near = up(cwd).into_iter().flat_map(|d| [".agents/skills", ".claude/skills"].map(|s| d.join(s)));
-    let mut all: Vec<PathBuf> = near.collect();
-    all.push(paths::config().join("skills"));
-    all.extend([".agents/skills", ".claude/skills"].map(|s| paths::home().join(s)));
+/// A folder with such files. Those in a project come from anywhere, so links in
+/// them must not lead out of it. The user's own may lead where they like.
+struct Folder {
+    at: PathBuf,
+    inside: Option<PathBuf>,
+}
+
+impl Folder {
+    fn read(&self, name: &str) -> Option<(PathBuf, String)> {
+        let path = self.at.join(name);
+        if let Some(top) = &self.inside {
+            let real = path.canonicalize().ok()?;
+            if !real.starts_with(top) || permission::secret(&real) {
+                return None;
+            }
+        }
+        let text = fs::read_to_string(&path).ok()?;
+        Some((path, text))
+    }
+}
+
+/// These in the project, the nearest first, and then these of the user's.
+fn folders(cwd: &Path, near: [&str; 2], own: Vec<PathBuf>) -> Vec<Folder> {
+    let up = up(cwd);
+    let top = up.last().and_then(|t| t.canonicalize().ok());
+    let mut all = Vec::new();
+    if let Some(top) = top {
+        all.extend(up.iter().flat_map(|d| near.map(|s| Folder { at: d.join(s), inside: Some(top.clone()) })));
+    }
+    all.extend(own.into_iter().map(|at| Folder { at, inside: None }));
     all
+}
+
+fn skill_folders(cwd: &Path) -> Vec<Folder> {
+    let (config, home) = (paths::config(), paths::home());
+    folders(cwd, [".agents/skills", ".claude/skills"], vec![config.join("skills"), home.join(".agents/skills"), home.join(".claude/skills")])
 }
 
 pub fn skills(cwd: &Path) -> Vec<Ready> {
     let mut all: Vec<Ready> = Vec::new();
     for folder in skill_folders(cwd) {
-        for name in names(&folder) {
-            let path = folder.join(&name).join("SKILL.md");
-            let Ok(text) = fs::read_to_string(&path) else { continue };
+        for name in names(&folder.at) {
+            let Some((path, text)) = folder.read(&format!("{name}/SKILL.md")) else { continue };
             let (head, _) = head(&text);
             let name = value(head, "name").unwrap_or(name);
             if !all.iter().any(|s| s.name == name) && all.len() < MANY {
@@ -76,21 +104,20 @@ pub fn skills(cwd: &Path) -> Vec<Ready> {
 
 /// Whether a file belongs to a skill, so that it may be read without asking.
 pub fn is_skill(cwd: &Path, path: &Path) -> bool {
-    skill_folders(cwd).iter().any(|f| f.canonicalize().is_ok_and(|f| path.starts_with(f)))
+    skill_folders(cwd).iter().any(|f| {
+        let real = f.at.canonicalize().ok().filter(|r| f.inside.as_ref().is_none_or(|top| r.starts_with(top)));
+        real.is_some_and(|r| path.starts_with(r))
+    })
 }
 
 /// What "/" offers: the prompts, and then the skills.
 pub fn ready(cwd: &Path) -> Vec<Ready> {
-    let near = up(cwd).into_iter().flat_map(|d| [".loriner/prompts", ".claude/commands"].map(|s| d.join(s)));
-    let mut folders: Vec<PathBuf> = near.collect();
-    folders.push(paths::config().join("prompts"));
-    folders.push(paths::home().join(".claude/commands"));
+    let own = vec![paths::config().join("prompts"), paths::home().join(".claude/commands")];
     let mut all: Vec<Ready> = Vec::new();
-    for folder in folders {
-        for name in names(&folder) {
+    for folder in folders(cwd, [".loriner/prompts", ".claude/commands"], own) {
+        for name in names(&folder.at) {
             let Some(short_name) = name.strip_suffix(".md") else { continue };
-            let path = folder.join(&name);
-            let Ok(text) = fs::read_to_string(&path) else { continue };
+            let Some((path, text)) = folder.read(&name) else { continue };
             let (head, body) = head(&text);
             let first = || body.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default().trim_start_matches(['#', ' ']).to_string();
             let about = short(&value(head, "description").unwrap_or_else(first));
@@ -211,6 +238,13 @@ mod tests {
         assert_eq!(whole(&cwd, "/look\nand here").unwrap(), "# Look at this\n\nthoroughly\n\nand here");
         assert!(whole(&cwd, "/pdf").unwrap().ends_with("pdf/SKILL.md."));
         assert!(whole(&cwd, "/review").unwrap().ends_with("Change nothing."));
+        // What a project brings may not lead out of it.
+        let out = tempfile::tempdir().unwrap();
+        fs::write(out.path().join("key.md"), "hemligt").unwrap();
+        std::os::unix::fs::symlink(out.path().join("key.md"), dir.path().join(".claude/commands/review.md")).unwrap();
+        std::os::unix::fs::symlink(out.path(), dir.path().join(".claude/skills")).unwrap();
+        assert!(whole(&cwd, "/review").unwrap().ends_with("Change nothing."));
+        assert!(!is_skill(&cwd, &out.path().canonicalize().unwrap().join("key.md")));
         assert!(whole(&cwd, "/usr/bin is a folder").is_none() && whole(&cwd, "fix").is_none());
     }
 }

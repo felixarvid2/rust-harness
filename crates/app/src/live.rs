@@ -3,6 +3,7 @@
 
 use std::{
     collections::HashSet,
+    path::Path,
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
@@ -216,6 +217,20 @@ impl Live {
         self.count(None);
     }
 
+    /// The working copy that it worked in is gone, and it goes on at home.
+    pub fn go_home(&mut self, from: &Path, to: &Path) -> Result<(), String> {
+        let Ok(rest) = self.session.meta.cwd.strip_prefix(from) else { return Ok(()) };
+        if self.session.is_empty() {
+            self.session.meta.cwd = if rest.as_os_str().is_empty() { to.into() } else { to.join(rest) };
+            return Ok(());
+        }
+        self.session.go_home(from, to)?;
+        // An engine knows only the folder it was made for.
+        self.engine = None;
+        self.anew();
+        Ok(())
+    }
+
     // --- what is on the screen --------------------------------------------------------
 
     /// The latest entries, and those that come.
@@ -223,6 +238,8 @@ impl Live {
         self.follow = true;
         if self.to.take().is_some() || self.from > self.session.transcript.entries.len() {
             self.from = self.session.transcript.entries.len().saturating_sub(LATEST);
+            // What came while a part further back was shown.
+            self.prepare();
         }
     }
 
@@ -273,7 +290,12 @@ impl Live {
         self.session = session;
         self.era = new_era();
         self.shown.clear();
-        self.go_to_end();
+        let all = self.session.transcript.entries.len();
+        if self.follow || self.from >= all {
+            self.go_to_end();
+        } else {
+            self.to = self.to.filter(|to| *to < all);
+        }
         self.prepare();
         self.count(None);
     }

@@ -46,7 +46,8 @@ pub enum Message {
     Committed(Result<(), String>),
     /// A working copy for the conversation that is about to begin.
     Copy,
-    Copied(Result<PathBuf, String>),
+    /// Which conversation it is for, and where it is.
+    Copied(String, Result<PathBuf, String>),
     Home,
     Drop,
     /// A working copy is gone, and where its conversations are to go on.
@@ -63,8 +64,26 @@ pub struct Repo {
     /// Not to be committed.
     left: HashSet<String>,
     message: String,
+    /// Something is being done that changes it.
     busy: bool,
+    /// The working copy that is being brought home or removed.
+    leaving: Option<PathBuf>,
+    /// The conversation that a working copy is being made for.
+    copying: Option<String>,
     file: Option<(String, String)>,
+}
+
+impl Repo {
+    /// Why nothing can be asked in a conversation just now.
+    pub fn wait(&self, meta: &session::Meta) -> Result<(), String> {
+        if self.copying.as_ref() == Some(&meta.id) {
+            return Err(tr("Kopian görs. Skicka när den är klar.", "The copy is being made. Send when it is done.").into());
+        }
+        if self.leaving.as_ref().is_some_and(|l| meta.cwd.starts_with(l)) {
+            return Err(tr("Kopian som samtalet arbetar i håller på att tas bort.", "The copy that the conversation works in is being removed.").into());
+        }
+        Ok(())
+    }
 }
 
 impl App {
@@ -78,8 +97,12 @@ impl App {
 
     /// The conversations go on in another folder than the one that is gone.
     fn go_home(&mut self, from: &Path, to: &Path) -> Task<All> {
-        self.others.retain(|_, l| !l.session.meta.cwd.starts_with(from));
+        let here = self.now.session.meta.cwd.starts_with(from);
         let mut wrong = None;
+        for l in self.others.values_mut().chain([&mut self.now]) {
+            wrong = l.go_home(from, to).err().or(wrong);
+        }
+        // Those that are not open.
         for m in session::list().iter().filter(|m| m.cwd.starts_with(from)) {
             if let Err(e) = Session::load(&m.id).and_then(|mut s| s.go_home(from, to)) {
                 wrong = Some(e);
@@ -89,17 +112,15 @@ impl App {
         self.config.worked_in(to.into());
         self.save_config();
         self.list();
-        let (id, writing) = (self.now.id().to_string(), std::mem::take(&mut self.now.editor));
-        let mut new = match Session::load(&id) {
-            Ok(s) => Live::new(s),
-            Err(_) => Live::new(Session::new(to.into(), self.now.session.meta.choice.clone(), self.now.session.meta.mode)),
-        };
-        new.editor = writing;
-        let show = self.show(new);
-        // What was shown has not gone home.
-        self.others.retain(|_, l| !l.session.meta.cwd.starts_with(from));
         self.problem = wrong;
-        show
+        if !here {
+            return Task::none();
+        }
+        self.repo.here = git::is_repo(to);
+        if matches!(self.agents.page, Some(Page::Changes | Page::File(_))) {
+            self.agents.page = None;
+        }
+        Task::batch([self.end(), self.focus()])
     }
 
     pub fn update_repo(&mut self, m: Message) -> Task<All> {
@@ -111,14 +132,14 @@ impl App {
         };
         match m {
             Message::Show => {
-                *r = Repo { here: r.here, message: std::mem::take(&mut r.message), ..Default::default() };
+                (r.state, r.open, r.file) = (None, None, None);
+                r.left.clear();
                 let look = self.look_at_repo();
                 return Task::batch([self.update_agents(agents::Message::Show(Some(Page::Changes))), look]);
             }
             Message::State(cwd, s) if cwd == self.now.session.meta.cwd => {
                 let again = r.open.as_ref().map(|(p, _)| p.clone());
                 r.state = Some(s);
-                r.busy = false;
                 if let Some(path) = again {
                     r.open = None;
                     return self.update_repo(Message::Open(path));
@@ -160,6 +181,7 @@ impl App {
                 }
             }
             Message::Committed(done) => {
+                r.busy = false;
                 self.problem = done.clone().err();
                 if done.is_ok() {
                     self.repo.message.clear();
@@ -170,17 +192,31 @@ impl App {
             }
             Message::Copy => {
                 self.menu = None;
-                let cwd = self.now.session.meta.cwd.clone();
-                return cosmic::task::future(async move { Message::Copied(git::copy(&cwd).await) });
-            }
-            Message::Copied(Ok(at)) => {
-                if self.now.session.is_empty() {
-                    self.now.session.meta.cwd = at;
-                    self.repo.here = true;
-                    return Task::batch([self.focus(), self.toast(tr("Samtalet har en egen kopia att arbeta i.", "The conversation has a copy of its own to work in."))]);
+                if r.copying.is_some() {
+                    return Task::none();
                 }
+                let (id, cwd) = (self.now.id().to_string(), self.now.session.meta.cwd.clone());
+                r.copying = Some(id.clone());
+                return cosmic::task::future(async move { Message::Copied(id, git::copy(&cwd).await) });
             }
-            Message::Copied(Err(e)) => self.problem = Some(e),
+            Message::Copied(id, Ok(at)) => {
+                r.copying = None;
+                let here = self.now.id() == id;
+                match self.live(&id).filter(|l| l.session.is_empty()) {
+                    Some(l) => l.session.meta.cwd = at,
+                    None => {
+                        self.problem = Some(format!("{} {}", tr("Samtalet finns inte kvar, men kopian gör det:", "The conversation is gone, but the copy is there:"), at.display()));
+                        return Task::none();
+                    }
+                }
+                self.repo.here |= here;
+                let told = self.toast(tr("Samtalet har en egen kopia att arbeta i.", "The conversation has a copy of its own to work in."));
+                return if here { Task::batch([self.focus(), told]) } else { told };
+            }
+            Message::Copied(_, Err(e)) => {
+                r.copying = None;
+                self.problem = Some(e);
+            }
             Message::Home | Message::Drop => {
                 let home = matches!(m, Message::Home);
                 if let Some((s, _)) = picked(r)
@@ -188,6 +224,7 @@ impl App {
                     && !r.busy
                 {
                     r.busy = true;
+                    r.leaving = Some(s.top.clone());
                     return cosmic::task::future(async move {
                         let done = if home { git::bring_home(&s).await } else { git::drop_copy(&s).await };
                         let words = if home { tr("Ändringarna är hemma.", "The changes are home.") } else { tr("Kopian är borttagen.", "The copy is gone.") };
@@ -195,8 +232,12 @@ impl App {
                     });
                 }
             }
-            Message::Left(from, to, Ok(()), words) => return Task::batch([self.go_home(&from, &to), self.toast(words)]),
+            Message::Left(from, to, Ok(()), words) => {
+                (r.busy, r.leaving) = (false, None);
+                return Task::batch([self.go_home(&from, &to), self.toast(words)]);
+            }
             Message::Left(_, _, Err(e), _) => {
+                (r.busy, r.leaving) = (false, None);
                 self.problem = Some(e);
                 return self.look_at_repo();
             }
@@ -269,12 +310,20 @@ fn changed<'a>(a: &'a App, mut all: Lines<'a>) -> Lines<'a> {
             1 => tr("1 commit att ta hem", "1 commit to bring home").to_string(),
             n => format!("{n} {}", tr("commits att ta hem", "commits to bring home")),
         };
-        let words = column![
+        let mut words = column![
             text::heading(tr("Samtalets egen arbetskopia", "The conversation's own working copy")),
             soft(format!("{}: {} · {} · {n}", tr("av", "of"), paths::short(&c.home), c.into)).wrapping(Wrapping::WordOrGlyph),
         ]
         .spacing(2)
         .width(Length::Fill);
+        if !c.ignored.is_empty() {
+            let mut names = c.ignored.iter().take(6).cloned().collect::<Vec<_>>().join(", ");
+            if c.ignored.len() > 6 {
+                names.push_str(&format!(" … {} {}", c.ignored.len() - 6, tr("till", "more")));
+            }
+            let lost = format!("{}: {names}", tr("Git ignorerar det här, och det försvinner med kopian", "Git ignores these, and they go with the copy"));
+            words = words.push(soft(lost).wrapping(Wrapping::WordOrGlyph));
+        }
         let working = |l: &Live| l.busy() && l.session.meta.cwd.starts_with(&s.top);
         let clean = !r.busy && !working(&a.now) && !a.others.values().any(working) && s.files.is_empty();
         let buttons = row![

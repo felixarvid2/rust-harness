@@ -89,7 +89,7 @@ Commands run as you, without a sandbox. Read what the question says before you a
 
 **While it works** you can write on. An agent with an API key, and Codex, gets it at its next step; the others when they are done.
 
-**Go back** with the arrow beside a question. It is put where you write, so that you can ask in another way. The files that have been changed since then can go back too, whoever changed them: what the agent's tools have written always, and in a git project also what its commands have done. Nothing is lost until you send something new. The branch sign under an answer makes a new conversation from there.
+**Go back** with the arrow beside a question. It is put where you write, so that you can ask in another way. The files that have been changed since then can go back too, whoever changed them: what the agent's tools have written always, and in a git project also what its commands have done. Files that git ignores, or over 1 MB, are only known if the agent's tools wrote them. Nothing is lost until you send something new. The branch sign under an answer makes a new conversation from there.
 
 **`@`** finds a file in the folder. **`/`** finds a prompt that is saved: `/review`, `/init`, or your own, as `NAME.md` in `.loriner/prompts` in the project or in `~/.config/loriner/prompts`. Those in `.claude/commands` are found too. `$ARGUMENTS` is what you write after the name.
 
@@ -97,7 +97,9 @@ Commands run as you, without a sandbox. Read what the question says before you a
 
 **Changes** (the branch sign at the top, in a git project) shows what is not committed. Choose the files, write what they do, and commit.
 
-**A working copy of its own**, in the folder menu of a new conversation, lets it work on a branch in a folder beside yours, so that several can change the same project at once. *Bring home and finish* merges it into the branch you were on. If the two do not fit together, nothing is merged and you are told.
+**A working copy of its own**, in the folder menu of a new conversation, lets it work on a branch in a folder beside yours, so that several can change the same project at once. *Bring home and finish* merges it into the branch you were on. If the two do not fit together, nothing is merged and you are told. The conversation goes on in your folder. What git ignores in the copy goes with it, and is listed first.
+
+A project that names programs of its own in its git settings, other than git-lfs, is not looked through: git would run them.
 
 Under the dots beside a conversation you can rename it, pin it at the top, copy it or save it as Markdown. What the models have read, written and cost is under *Settings → Usage*.
 

@@ -150,7 +150,8 @@ impl Out {
 
     /// Tell of the files that were changed without our seeing it: by a command,
     /// or by an agent that is not ours.
-    async fn changed(&self) {
+    /// Before the user is heard too, since one can go back to there.
+    pub async fn changed(&self) {
         let Some(Some(b)) = self.turn.before.get() else { return };
         let known = self.turn.changed.lock().unwrap().clone();
         for c in b.changes(&known).await {
@@ -164,8 +165,9 @@ impl Out {
     }
 
     /// What the user has written meanwhile. The agent has it from here on.
-    pub fn heard(&self) -> Option<String> {
+    pub async fn heard(&self) -> Option<String> {
         let text = self.turn.said.lock().unwrap().take()?;
+        self.changed().await;
         self.send(Event::Heard(text.clone()));
         Some(text)
     }

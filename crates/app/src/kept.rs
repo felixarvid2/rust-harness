@@ -55,6 +55,7 @@ pub fn looks() -> u64 {
         c.into_rgba8().hash(&mut h);
     }
     swedish().hash(&mut h);
+    (cosmic::font::default(), cosmic::font::mono()).hash(&mut h);
     h.finish()
 }
 

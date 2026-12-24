@@ -511,8 +511,10 @@ impl Session {
         let text = fs::read(&path).map_err(err)?;
         let at = place(&text, entry);
         let (head, tail) = text.split_at(at);
-        let mut cut = format!("{at} {files}\n").into_bytes();
+        // Before what was taken away earlier: that can be undone after this.
+        let mut cut = format!("{at} {files} {}\n", tail.len()).into_bytes();
         cut.extend_from_slice(tail);
+        cut.extend(fs::read(self.path("cut")).unwrap_or_default());
         paths::write_private(&self.path("cut"), &cut).map_err(|e| e.to_string())?;
         let mut left = Vec::new();
         if files {
@@ -532,25 +534,28 @@ impl Session {
         self.path("cut").exists()
     }
 
-    /// Undo the going back.
+    /// Undo the going back, the latest first.
     pub fn forward(&mut self) -> Result<Vec<String>, String> {
         let path = self.path("jsonl");
         let err = |e: std::io::Error| format!("{}: {e}", path.display());
         let cut = fs::read(self.path("cut")).map_err(|e| e.to_string())?;
         let end = memchr::memchr(b'\n', &cut).ok_or("nothing")?;
-        let (about, tail) = (String::from_utf8_lossy(&cut[..end]).into_owned(), &cut[end + 1..]);
-        let (at, files) = about.split_once(' ').ok_or("nothing")?;
+        let about = String::from_utf8_lossy(&cut[..end]).into_owned();
+        let mut about = about.split(' ');
+        let (at, files, long) = (about.next(), about.next(), about.next());
+        let number = |n: Option<&str>| n.and_then(|n| n.parse::<usize>().ok()).ok_or("nothing");
+        let (tail, earlier) = cut[end + 1..].split_at_checked(number(long)?).ok_or("nothing")?;
         let mut text = fs::read(&path).map_err(err)?;
-        text.truncate(at.parse().map_err(|_| "nothing")?);
+        text.truncate(number(at)?);
         text.extend_from_slice(tail);
         let mut left = Vec::new();
-        if files == "true" {
+        if files == Some("true") {
             for t in touched(&changes_in(tail)) {
                 left.extend(swap(t.path, t.before, t.after).err().map(|e| format!("{}: {e}", paths::short(Path::new(t.path)))));
             }
         }
         paths::write_private(&path, &text).map_err(err)?;
-        let _ = fs::remove_file(self.path("cut"));
+        let _ = if earlier.is_empty() { fs::remove_file(self.path("cut")) } else { paths::write_private(&self.path("cut"), earlier) };
         self.again()?;
         Ok(left)
     }
@@ -771,6 +776,15 @@ mod tests {
         assert_eq!(s.forward().unwrap().len(), 1);
         assert_eq!((there("a"), there("b"), there("c")), (Some("3".into()), None, Some("c".into())));
         assert_eq!((s.transcript.entries.as_slice(), s.native.len(), s.was_longer()), (whole.as_slice(), 1, false));
+
+        // Twice, and all of it again.
+        s.back(6, true).unwrap();
+        s.back(3, true).unwrap();
+        assert_eq!((there("a"), there("b")), (Some("1".into()), Some("b".into())));
+        s.forward().unwrap();
+        assert_eq!((there("a"), s.transcript.entries.as_slice(), s.was_longer()), (Some("2".into()), &whole[..6], true));
+        s.forward().unwrap();
+        assert_eq!((there("a"), s.transcript.entries.as_slice(), s.was_longer()), (Some("3".into()), whole.as_slice(), false));
 
         // Only what was said, and then something else.
         s.back(0, false).unwrap();

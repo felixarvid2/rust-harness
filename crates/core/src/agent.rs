@@ -210,7 +210,7 @@ impl Run<'_> {
                 } else if text.trim().is_empty() && self.helper.is_none() {
                     return Err(tr("modellen sade ingenting", "the model said nothing").into());
                 }
-                let Some(more) = self.heard() else { return Ok(text) };
+                let Some(more) = self.heard().await else { return Ok(text) };
                 self.keep(&mut history, Msg::user(more));
                 continue;
             }
@@ -224,7 +224,7 @@ impl Run<'_> {
             } else {
                 self.do_all(&calls).await
             };
-            results.extend(self.heard().map(Part::Text));
+            results.extend(self.heard().await.map(Part::Text));
             self.keep(&mut history, Msg { role: Role::User, parts: results, from: None });
             if self.helper.is_none() {
                 self.own.half.lock().unwrap().results.clear();
@@ -276,8 +276,8 @@ impl Run<'_> {
     }
 
     /// What the user has written meanwhile. Not for helpers.
-    fn heard(&self) -> Option<String> {
-        if self.helper.is_none() { self.out.heard() } else { None }
+    async fn heard(&self) -> Option<String> {
+        if self.helper.is_none() { self.out.heard().await } else { None }
     }
 
     fn say(&self, e: Event) {
