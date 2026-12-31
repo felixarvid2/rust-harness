@@ -1,20 +1,22 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
   <defs>
-    <linearGradient id="a" x1="12" y1="8" x2="116" y2="120" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#7b5cff"/>
-      <stop offset="1" stop-color="#17a2c4"/>
+    <linearGradient id="a" x1="64" y1="8" x2="64" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#f28a50"/>
+      <stop offset="1" stop-color="#c6451d"/>
     </linearGradient>
-    <linearGradient id="b" x1="64" y1="8" x2="64" y2="70" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#fff" stop-opacity=".22"/>
-      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    <linearGradient id="b" x1="64" y1="40" x2="64" y2="88" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#80321c"/>
+      <stop offset="1" stop-color="#5c2012"/>
+    </linearGradient>
+    <linearGradient id="c" x1="64" y1="24" x2="64" y2="104" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#fff6e2"/>
+      <stop offset="1" stop-color="#ffd484"/>
     </linearGradient>
   </defs>
+  <!-- a strap and its buckle, which is what a loriner makes, with a prompt for
+       a tongue. The edges are on whole pixels at 32 and 64. -->
   <rect x="8" y="8" width="112" height="112" rx="28" fill="url(#a)"/>
-  <rect x="8" y="8" width="112" height="112" rx="28" fill="url(#b)"/>
-  <!-- a carabiner with a prompt in it -->
-  <g fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round">
-    <path stroke-width="8.500" d="M88 56V48A20 20 0 0 0 68 28H60A20 20 0 0 0 40 48V80A20 20 0 0 0 60 100H68A20 20 0 0 0 88 80V78"/>
-    <path stroke-width="8.500" stroke-opacity=".75" d="M88 78L98 57"/>
-    <path stroke-width="7" d="M56 54L66 64L56 74"/>
-  </g>
+  <path fill="url(#b)" d="M8 40H120V88H8Z"/>
+  <rect x="34" y="30" width="60" height="68" rx="16" fill="#4a190e" stroke="url(#c)" stroke-width="12"/>
+  <path fill="none" stroke="#fff6e2" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" d="M57 49L71 64L57 79"/>
 </svg>
