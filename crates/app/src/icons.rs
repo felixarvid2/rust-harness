@@ -88,7 +88,7 @@ pub fn colored(i: Icon, size: u16, color: impl Fn(&cosmic::Theme) -> Color + 'st
     icon(i, size).class(theme::Svg::Custom(Rc::new(move |t| widget::svg::Style { color: Some(color(t)) })))
 }
 
-/// The app's mark: a harness of two loops through a ring.
+/// The app's mark: a strap and its buckle, with a prompt for a tongue.
 pub const MARK: &[u8] = include_bytes!("../data/io.github.felixarvid2.Loriner.svg");
 
 pub fn mark(size: u16) -> widget::Icon {
